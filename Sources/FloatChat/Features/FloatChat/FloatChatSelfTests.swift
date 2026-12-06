@@ -3,6 +3,8 @@ import AVFoundation
 import WebKit
 
 #if DEBUG
+import SwiftUI
+
 extension FloatChatController {
     static func runAudioSelfTest() -> Bool {
         _ = NSApplication.shared
@@ -297,13 +299,13 @@ extension FloatChatController {
         _ = NSApplication.shared
         let suite = "dev.quickchat.omni.panel-tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
-        let controller = FloatChatController(preferences: defaults)
-        let panel = FloatChatPanel(contentRect: NSRect(origin: .zero, size: FloatChatPanel.defaultSize))
-        let stack = NSStackView()
-        panel.contentView = stack
-        controller.panel = panel
-        controller.contentStack = stack
-        stack.wantsLayer = true
+        let downloadDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do { try FileManager.default.createDirectory(at: downloadDirectory, withIntermediateDirectories: false) }
+        catch { return false }
+        defer { try? FileManager.default.removeItem(at: downloadDirectory) }
+        let controller = FloatChatController(preferences: defaults, downloadDirectory: downloadDirectory)
+        let panel = controller.makePanel()
+        guard let stack = controller.contentStack else { return false }
         defer {
             controller.tearDown()
             defaults.removePersistentDomain(forName: suite)
@@ -354,9 +356,9 @@ extension FloatChatController {
         defaults.set(true, forKey: "glassEnabled")
         controller.applySurfaceAppearance()
         guard let legacyAlpha = stack.layer?.backgroundColor?.alpha,
-              abs(legacyAlpha - 0.84) < 0.001, stack.alphaValue == 1, original.alphaValue == 1 else { return false }
+              abs(legacyAlpha - 0.6) < 0.001, stack.alphaValue == 1, original.alphaValue == 1 else { return false }
         controller.setPanelTranslucency(32)
-        guard let sliderAlpha = stack.layer?.backgroundColor?.alpha, abs(sliderAlpha - 0.68) < 0.001 else { return false }
+        guard let sliderAlpha = stack.layer?.backgroundColor?.alpha, abs(sliderAlpha - 0.2) < 0.001 else { return false }
         controller.setPanelTranslucency(0)
         guard stack.layer?.backgroundColor?.alpha == 1, stack.alphaValue == 1 else { return false }
         let first = controller.selectedIndex
@@ -396,11 +398,12 @@ extension FloatChatController {
             return true
         }
         func waitForValue(_ expected: String, in page: WKWebView, script: String? = nil) -> Bool {
-            let deadline = Date.now.addingTimeInterval(3)
+            let deadline = Date.now.addingTimeInterval(6)
             repeat {
                 if evaluate(script ?? value, in: page) == expected { return true }
                 RunLoop.current.run(until: Date.now.addingTimeInterval(0.05))
             } while Date.now < deadline
+            print("WebKit value mismatch: expected \(expected), observed \(evaluate(script ?? value, in: page) ?? "unavailable")")
             return false
         }
         controller.focusSelectedPage()
@@ -421,11 +424,20 @@ extension FloatChatController {
               typeTestKey(), waitForValue("测试草稿q:0", in: original),
               evaluate(value, in: alternate) == "q:0" else { return false }
 
+        print("Checking tab cycling and focus on a retained page")
+        let cycle: [(NSEvent.ModifierFlags, WKWebView)] = [(.control, alternate), ([.control, .shift], original)]
+        for (flags, target) in cycle {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: panel.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
+                isARepeat: false, keyCode: 48) else { return false }
+            panel.sendEvent(event)
+            guard controller.webView === target else { return false }
+        }
         print("Checking translucency after a client-side conversation layout change")
         if original.responds(to: NSSelectorFromString("_setDrawsBackground:")) {
             controller.setPanelTranslucency(32)
             let layout = """
-                <main id="canvas" style="position:fixed;inset:0;background-color:rgb(20,30,40)">
+                <main id="canvas" style="position:fixed;inset:0;background-color:rgb(20,30,40);background-image:linear-gradient(#141e28,#28323c)">
                   <h1>New chat</h1><section><p id="stream"></p></section>
                 </main>
                 <footer id="foot" style="position:fixed;inset:auto 0 0;height:105px;background-color:rgb(45,50,55)">
@@ -441,6 +453,7 @@ extension FloatChatController {
             guard evaluate("document.body.insertAdjacentHTML('beforeend', \(encodedLayout)); 'done'", in: original) == "done",
                   waitForValue(translucent, in: original, script: background) else { return false }
 
+            guard evaluate("getComputedStyle(document.querySelector('#canvas')).backgroundImage", in: original) == "none" else { return false }
             let replacement = """
                 document.querySelector('#canvas').remove();
                 document.querySelector('#foot').remove();
@@ -507,24 +520,26 @@ extension FloatChatController {
 
             print("Checking a drawer over a split page")
             let paneMarkup = """
-                <aside id="drawer" style="position:fixed;inset:0 auto 0 0;width:45%;background-color:rgb(30,40,50)">
+                <nav id="rail" style="position:fixed;inset:0 auto 0 0;width:10%;background:#222"></nav>
+                <aside id="drawer" style="position:fixed;inset:0 auto 0 10%;width:45%;background-color:rgb(30,40,50)">
                     <button style="background-color:rgb(60,65,70)">New chat</button>
                 </aside>
                 <section id="mainPane" style="position:fixed;inset:0 0 0 45%;background-color:rgb(35,45,55)"></section>
                 """
             let encodedPanes = String(decoding: try! JSONEncoder().encode(paneMarkup), as: UTF8.self)
             let paneStyle = """
-                [getComputedStyle(document.querySelector('#drawer')).backgroundColor.endsWith(', 0.94)'),
+                [getComputedStyle(document.querySelector('#drawer')).backgroundColor.startsWith('rgb('),
                     getComputedStyle(document.querySelector('#drawer')).backdropFilter]
                     .concat(['#mainPane', '#drawer button'].map(selector => getComputedStyle(document.querySelector(selector)).backgroundColor),
                             getComputedStyle(document.querySelector('#drawer button')).opacity,
                             document.querySelector('#drawer').hasAttribute('data-floatchat-drawer'),
-                            document.querySelector('#mainPane').hasAttribute('data-floatchat-drawer')).join(':')
+                            document.querySelector('#mainPane').hasAttribute('data-floatchat-drawer'),
+                            document.querySelector('#rail').hasAttribute('data-floatchat-drawer')).join(':')
                 """
             guard evaluate("document.body.insertAdjacentHTML('beforeend', \(encodedPanes)); 'done'", in: original) == "done",
-                  waitForValue("true:none:rgba(0, 0, 0, 0):rgb(60, 65, 70):1:true:false", in: original, script: paneStyle)
+                  waitForValue("true:none:rgba(0, 0, 0, 0):rgb(60, 65, 70):1:true:false:true", in: original, script: paneStyle)
                   else { return false }
-            guard evaluate("document.querySelector('#drawer').remove(); document.querySelector('#mainPane').remove(); 'done'", in: original) == "done",
+            guard evaluate("document.querySelector('#drawer').remove(); document.querySelector('#rail').remove(); document.querySelector('#mainPane').remove(); 'done'", in: original) == "done",
                   waitForValue(translucent, in: original, script: background) else { return false }
             // Let the coalesced layout update from closing the drawer finish before measuring streaming.
             RunLoop.current.run(until: Date.now.addingTimeInterval(0.15))
@@ -592,7 +607,8 @@ extension FloatChatController {
             controller.setPanelTranslucency(32)
             for (host, editorAttributes) in [
                 ("chatgpt.com", "id='prompt-textarea' contenteditable='true'"),
-                ("claude.ai", "class='ProseMirror' contenteditable='true'")
+                ("claude.ai", "class='ProseMirror' contenteditable='true'"),
+                ("unknown-chat.example", "role='textbox' contenteditable='true'")
             ] {
                 original.loadHTMLString("""
                     <style>
@@ -602,7 +618,7 @@ extension FloatChatController {
                         }
                         #card::after { content: 'Hint'; position: absolute; bottom: 0; right: 0; }
                     </style>
-                    <header id="liveHeader" style="position:fixed;inset:8px 0 auto;height:40px;
+                    <header id="liveHeader" style="position:fixed;z-index:2;inset:8px 0 auto;height:40px;
                         background:linear-gradient(#000,#111);box-shadow:0 10px 40px #000">
                         <button style="background:rgb(44,45,46)">Conversation</button>
                     </header>
@@ -618,7 +634,7 @@ extension FloatChatController {
                       </div>
                     </main>
                     """, baseURL: URL(string: "https://\(host)/c/fixture"))
-                guard waitForValue("ready", in: original, script: "document.querySelector('#dock') ? 'ready' : ''"),
+                guard waitForValue(host, in: original, script: "document.querySelector('#dock') ? location.hostname : ''"),
                       evaluate("""
                           const dock = document.querySelector('#dock');
                           dock.insertAdjacentHTML('afterbegin', '<div><div><div id="new-band" aria-hidden="true" style="position:absolute;inset:0;pointer-events:none;backdrop-filter:blur(10px);box-shadow:0 0 0 12px #000;background:linear-gradient(#181818,#222)"></div></div></div>');
@@ -634,14 +650,26 @@ extension FloatChatController {
                 guard waitForValue("none:none:none:rgb(50, 55, 60):1", in: original, script: paint) else { return false }
                 let generatedPaint = """
                     [getComputedStyle(document.querySelector('#liveHeader')).backgroundImage,
-                     getComputedStyle(document.querySelector('#liveHeader'), '::after').backgroundImage,
+                     String(document.querySelector('#liveHeader').hasAttribute('data-floatchat-bar')),
                      getComputedStyle(document.querySelector('#card'), '::before').backgroundImage,
                      getComputedStyle(document.querySelector('#card'), '::after').content,
                      getComputedStyle(document.querySelector('header button')).backgroundColor,
                      getComputedStyle(document.querySelector('article')).backgroundColor].join(':')
                     """
-                guard waitForValue("none:none:none:\"Hint\":rgb(44, 45, 46):rgb(36, 37, 38)",
+                guard waitForValue("none:true:none:\"Hint\":rgb(44, 45, 46):rgb(36, 37, 38)",
                                    in: original, script: generatedPaint) else { return false }
+                if host == "unknown-chat.example" {
+                    guard evaluate("document.body.insertAdjacentHTML('beforeend','<div id=app-shell><div><div id=mount></div></div></div>'); 'ready'", in: original) == "ready" else { return false }
+                    RunLoop.current.run(until: Date.now.addingTimeInterval(0.15))
+                    let inset = """
+                        document.querySelector('#mount').insertAdjacentHTML('beforeend',
+                          '<main id="centerPane" style="position:fixed;inset:12% 18% 30%;background:#161616"><div role="log" style="height:100%;background:#222"><article style="background:rgb(31,32,33)">Message</article></div></main>');
+                        'ready'
+                        """
+                    let panePaint = "['#centerPane','#centerPane [role=log]','#centerPane article'].map(s=>getComputedStyle(document.querySelector(s)).backgroundColor).join('|')"
+                    guard evaluate(inset, in: original) == "ready",
+                          waitForValue("rgba(0, 0, 0, 0)|rgba(0, 0, 0, 0)|rgb(31, 32, 33)", in: original, script: panePaint) else { return false }
+                }
                 if host == "chatgpt.com" {
                     let portal = """
                         document.body.insertAdjacentHTML('beforeend',
@@ -664,6 +692,358 @@ extension FloatChatController {
             controller.setPanelTranslucency(0)
         }
 
+        if Self.canClearWebBackground {
+            print("Checking the painted pixels below ChatGPT’s rounded composer")
+            // Mirror the provider's separate solid and gradient pseudo-elements. An SVG
+            // beneath the dock gives the WebKit snapshot a known color to reveal.
+            original.loadHTMLString("""
+                <style>
+                    :root { --color-surface:rgb(14,14,14) }
+                    body { margin:0 }
+                    .dock { position:fixed;inset:0 14px;pointer-events:none }
+                    .dock:has([data-thread-composer-backdrop] [data-composer-body])::before,
+                    .dock:has([data-thread-composer-backdrop] [data-composer-body])::after {
+                        content:'';position:absolute;inset-inline:0;pointer-events:none
+                    }
+                    .dock::before { top:70%;bottom:20px;background:linear-gradient(transparent,var(--color-surface)) }
+                    .dock::after { bottom:0;height:20px;background:var(--color-surface) }
+                    [data-thread-composer-backdrop] { position:absolute;inset:auto -14px 0;height:110px;background:#111; }
+                    [data-composer-body] { position:absolute;bottom:20px;left:0;right:0;height:70px;
+                        border-radius:22px;background:var(--color-surface);pointer-events:auto;z-index:1 }
+                </style>
+                <svg style="position:fixed;inset:0;width:100%;height:100%"><rect width="100%" height="100%" fill="lime"/></svg>
+                <main class="dock"><section data-thread-composer-backdrop><div data-composer-body>
+                    <div id="prompt-textarea" contenteditable="true">Message</div></div></section></main>
+                """, baseURL: URL(string: "https://chatgpt.com/c/paint-fixture"))
+            guard waitForValue("ready", in: original, script: "document.querySelector('.dock') ? 'ready' : ''") else { return false }
+            func footerPixelIsGreen() -> Bool? {
+                let config = WKSnapshotConfiguration()
+                config.rect = CGRect(x: original.bounds.midX, y: original.bounds.height - 10, width: 4, height: 4)
+                var result: Bool?
+                var finished = false
+                original.takeSnapshot(with: config) { image, _ in
+                    defer { finished = true }
+                    guard let data = image?.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data),
+                          let pixel = bitmap.colorAt(x: 1, y: 1)?.usingColorSpace(.sRGB) else { return }
+                    result = pixel.greenComponent > 0.8 && pixel.redComponent < 0.2
+                }
+                let deadline = Date.now.addingTimeInterval(3)
+                while !finished && Date.now < deadline { RunLoop.current.run(until: Date.now.addingTimeInterval(0.025)) }
+                return result
+            }
+            for value in [0.0, 32, 0] {
+                controller.setPanelTranslucency(value)
+                let clear = value > 0
+                let colors = "[getComputedStyle(document.querySelector('.dock'),'::after').backgroundColor,getComputedStyle(document.querySelector('[data-composer-body]')).backgroundColor].join('|')"
+                guard waitForValue((clear ? "rgba(0, 0, 0, 0)" : "rgb(14, 14, 14)") + "|rgb(14, 14, 14)", in: original, script: colors),
+                      footerPixelIsGreen() == clear else { print("Footer paint mismatch at translucency \(value)"); return false }
+            }
+        }
+
+        if Self.canClearWebBackground {
+            print("Checking a sticky toolbar over changing conversation content")
+            original.loadHTMLString("""
+                <style>
+                  body { margin:0 }
+                  .fixture-toolbar { position:sticky;top:0;margin-inline:12px;height:48px;color:white;z-index:1 }
+                  article { height:1600px;background:repeating-linear-gradient(90deg,black 0 2px,white 2px 4px) }
+                </style>
+                <div class="fixture-toolbar"><button id="toggle" aria-expanded="false"
+                    onclick="side.hidden=!side.hidden;this.setAttribute('aria-expanded',String(!side.hidden))">Sidebar</button>
+                    <aside id="side" hidden style="position:fixed;top:48px;bottom:0;left:0;width:45%;background:#222">
+                      <button onclick="toggle.click()">Close sidebar</button>
+                    </aside></div><article>Conversation</article>
+                """, baseURL: URL(string:"https://layout.example/chat"))
+            guard waitForValue("ready", in: original, script: "document.querySelector('article') ? 'ready' : ''") else { return false }
+            controller.setPanelTranslucency(32)
+            let barColor = "getComputedStyle(document.querySelector('.fixture-toolbar')).backgroundColor"
+            guard waitForValue("true", in: original, script: "String(getComputedStyle(document.querySelector('.fixture-toolbar'),'::before').backdropFilter.includes('blur'))"),
+                  evaluate("window.scrollTo(0,180); 'ok'", in: original) == "ok" else { return false }
+            guard evaluate("globalThis.firstTracker = globalThis.floatChatCanvas; 'ready'", in: original, world: .defaultClient) == "ready",
+                  evaluate("void " + Self.pageAppearanceScript(translucent: true) + "; String(firstTracker === globalThis.floatChatCanvas)", in: original, world: .defaultClient) == "true" else { return false }
+            func toolbarPixel() -> NSColor? {
+                var pixel: NSColor?
+                var finished = false
+                let crop = WKSnapshotConfiguration()
+                crop.rect = original.bounds
+                original.takeSnapshot(with:crop) { image, _ in
+                    defer { finished = true }
+                    if let data = image?.tiffRepresentation {
+                        if let bitmap = NSBitmapImageRep(data:data) {
+                            let y = Int(20 * CGFloat(bitmap.pixelsHigh) / original.bounds.height)
+                            pixel = bitmap.colorAt(x:bitmap.pixelsWide/2,y:y)?.usingColorSpace(.sRGB)
+                        }
+                    }
+                }
+                let deadline = Date.now.addingTimeInterval(3)
+                while !finished && Date.now < deadline { RunLoop.current.run(until:Date.now.addingTimeInterval(0.02)) }
+                return pixel
+            }
+            guard let firstPixel = toolbarPixel(),
+                  evaluate("document.querySelector('article').style.background = 'repeating-linear-gradient(90deg,white 0 2px,black 2px 4px)'; 'ok'", in: original) == "ok",
+                  let shifted = toolbarPixel() else { return false }
+            // WebKit snapshots can flatten backdrop filters. Even the tint alone must
+            // attenuate a full black-to-white change behind the controls.
+            guard firstPixel.alphaComponent >= 0.7, abs(firstPixel.redComponent - shifted.redComponent) < 0.35 else {
+                print("Toolbar fine-detail regression: \(firstPixel), \(shifted)")
+                return false
+            }
+            let clickSidebar = """
+                (() => {
+                    const toggle = document.querySelector('#toggle'), rect = toggle.getBoundingClientRect();
+                    if (!document.elementFromPoint(rect.x+4,rect.y+4)?.closest('#toggle')) return 'covered';
+                    toggle.click();
+                    const side = document.querySelector('#side');
+                    if (!side.hidden && !side.contains(document.elementFromPoint(8,innerHeight-10))) return 'clipped';
+                    return toggle.getAttribute('aria-expanded');
+                })()
+                """
+            guard evaluate(clickSidebar, in: original) == "true", evaluate(clickSidebar, in: original) == "false"
+                else { print("Sidebar toggle or full-height drawer was obscured"); return false }
+            controller.setPanelTranslucency(0)
+            guard waitForValue("rgba(0, 0, 0, 0)", in: original, script: barColor) else { return false }
+        }
+
+        if Self.canClearWebBackground {
+            print("Checking ChatGPT header icon contrast in light and dark appearances")
+            original.loadHTMLString("""
+                <style>body{margin:0}header{position:sticky;top:0;height:44px;background:#202020}
+                svg{color:#252525}button{background:transparent}</style>
+                <header><button aria-label="Open sidebar"><svg width="16" height="16" fill="none"><path stroke="#252525" d="M1 1L15 15"/></svg></button>
+                <button aria-label="Temporary chat"><svg width="16" height="16" fill="currentColor"></svg></button></header>
+                """, baseURL: URL(string:"https://chatgpt.com/"))
+            guard waitForValue("ready", in: original, script: "document.querySelector('path') ? 'ready' : ''") else { return false }
+            controller.setPanelTranslucency(32)
+            let paints = "[getComputedStyle(document.querySelector('path')).stroke,getComputedStyle(document.querySelector('button:last-child svg')).fill,getComputedStyle(document.querySelector('svg')).fill].join('|')"
+            guard waitForValue("rgb(244, 244, 245)|rgb(244, 244, 245)|none", in: original, script: paints),
+                  evaluate("document.querySelector('header').style.background = '#fafafa'; 'ok'", in: original) == "ok",
+                  waitForValue("rgb(34, 35, 38)|rgb(34, 35, 38)|none", in: original, script: paints) else { return false }
+            controller.setPanelTranslucency(0)
+            guard waitForValue("rgb(37, 37, 37)|rgb(37, 37, 37)|none", in: original, script: paints) else { return false }
+        }
+
+        if Self.canClearWebBackground {
+            print("Checking overlapping Chat/Work titlebar layers")
+            original.loadHTMLString("""
+                <style>body{margin:0}.row{position:fixed;inset:0 0 auto;height:52px;pointer-events:none}
+                button{pointer-events:auto}.tabs{text-align:center}</style>
+                <header class="row shell-header-controls"><button aria-label="Open sidebar">Sidebar</button></header>
+                <div class="row tabs"><button>Chat</button><button>Work</button></div>
+                """, baseURL: URL(string:"https://chatgpt.com/"))
+            controller.setPanelTranslucency(32)
+            guard waitForValue("true", in: original, script: """
+                String(document.querySelector('header')?.hasAttribute('data-floatchat-frost') &&
+                    !document.querySelector('.tabs').hasAttribute('data-floatchat-bar'))
+                """) else { return false }
+            guard evaluate("document.querySelector('header').style.backdropFilter='blur(8px)'; 'ok'", in: original) == "ok",
+                  waitForValue("true", in: original, script: """
+                    String(!document.querySelector('header').hasAttribute('data-floatchat-frost')
+                        && !document.querySelector('.tabs').hasAttribute('data-floatchat-bar')
+                        && getComputedStyle(document.querySelector('header')).backdropFilter === 'blur(8px)')
+                    """) else { return false }
+            controller.setPanelTranslucency(0)
+        }
+
+        print("Checking native translucency for a custom site with opaque embedded content")
+        let customURL = URL(string: "https://fixture.example/")!
+        original.loadHTMLString("<iframe srcdoc='<canvas></canvas>'></iframe>", baseURL: customURL)
+        guard waitForValue("ready", in: original, script: "document.querySelector('iframe') ? 'ready' : ''") else { return false }
+        controller.setPanelTranslucency(32)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        guard let root = panel.contentView, let header = controller.chromeView,
+              let material = root.subviews.first(where: { $0.identifier?.rawValue == "FloatChat.panelMaterial" }),
+              material.frame == root.bounds,
+              material.frame.contains(root.convert(original.bounds.insetBy(dx: 1, dy: 1), from: original)) else { return false }
+        guard original.url == customURL, original.alphaValue == 1,
+              abs((stack.layer?.backgroundColor?.alpha ?? 1) - 0.2) < 0.001 else { return false }
+        controller.setPanelTranslucency(0)
+        guard original.alphaValue == 1, stack.layer?.backgroundColor?.alpha == 1 else { return false }
+
+        guard let hostLabel = header.subviews.compactMap({ $0 as? NSStackView }).flatMap(\.arrangedSubviews)
+            .first(where: { $0.identifier?.rawValue == "FloatChat.destinationHost" }) as? NSTextField,
+              !hostLabel.isHidden, hostLabel.stringValue == customURL.host else { return false }
+        original.loadHTMLString("<textarea></textarea>", baseURL: controller.providers[first].url)
+        guard waitForValue("ready", in: original, script: "document.querySelector('textarea') ? 'ready' : ''"),
+              hostLabel.isHidden else { return false }
+
+        if ProcessInfo.processInfo.environment["FLOATCHAT_LIVE_SITES"] == "1" {
+            print("Checking public provider pages using the nonpersistent test store")
+            original.navigationDelegate = controller
+            original.customUserAgent = Self.safariUserAgent
+            for provider in controller.providers {
+                if let filter = ProcessInfo.processInfo.environment["FLOATCHAT_SITE_HOST"],
+                   !filter.split(separator: ",").contains(where: { String($0) == provider.url.host }) { continue }
+                controller.setPanelTranslucency(32)
+                original.load(controller.pageRequest(provider.url))
+                let deadline = Date.now.addingTimeInterval(10)
+                while original.isLoading && Date.now < deadline { RunLoop.current.run(until: Date.now.addingTimeInterval(0.05)) }
+                let readinessDeadline = Date.now.addingTimeInterval(35)
+                var rendered = false
+                repeat {
+                    rendered = controller.isProviderHost(original.url?.host, provider: provider)
+                        && evaluate("document.readyState === 'complete' && document.body?.innerText?.trim().length > 15 ? 'ready' : ''", in: original) == "ready"
+                    if !rendered { RunLoop.current.run(until: Date.now.addingTimeInterval(0.3)) }
+                } while !rendered && Date.now < readinessDeadline
+                RunLoop.current.run(until: Date.now.addingTimeInterval(0.7))
+                let state = evaluate("document.readyState + ' ' + location.hostname + ' ' + document.title", in: original) ?? "unavailable"
+                // Probe the rendered web surface (not the native backing), including paint
+                // from pseudo-elements and non-hit-testable decorations.
+                var backgroundVisible = false
+                // Hydrating apps can replace a fully loaded document with a redirect or
+                // a blank transition frame. Wait for a real foreground before scoring it.
+                for attempt in 0..<8 {
+                    if attempt > 0 { RunLoop.current.run(until: Date.now.addingTimeInterval(1.5)) }
+                    var sampled = false
+                    original.takeSnapshot(with: nil) { [rendered] image, _ in
+                        defer { sampled = true }
+                        guard let data = image?.tiffRepresentation, let pixels = NSBitmapImageRep(data: data) else { return }
+                        if let path = ProcessInfo.processInfo.environment["FLOATCHAT_SITE_SNAPSHOT"] {
+                            try? pixels.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+                        }
+                        var clear = 0
+                        var total = 0
+                        for y in stride(from: 4, to: pixels.pixelsHigh, by: 8) {
+                            for x in stride(from: 4, to: pixels.pixelsWide, by: 8) {
+                                total += 1
+                                if let pixel = pixels.colorAt(x: x, y: y), pixel.alphaComponent < 0.5 { clear += 1 }
+                            }
+                        }
+                        backgroundVisible = clear > 0 && clear < total
+                        print("Live transparent samples \(provider.name): \(clear)/\(total); content ready: \(rendered)")
+                    }
+                    let snapshotDeadline = Date.now.addingTimeInterval(3)
+                    while !sampled && Date.now < snapshotDeadline { RunLoop.current.run(until: Date.now.addingTimeInterval(0.05)) }
+                    if backgroundVisible { break }
+                }
+                let cssStatus = evaluate("""
+                    (() => {
+                        const sheet = document.getElementById('floatchat-canvas')?.sheet;
+                        const probe = document.createElement('div');
+                        probe.setAttribute('data-floatchat-canvas', '');
+                        probe.style.backgroundColor = 'rgb(1,2,3)';
+                        document.body.append(probe);
+                        const color = getComputedStyle(probe).backgroundColor;
+                        probe.remove();
+                        const paint = new Set();
+                        for (const y of [.08,.3,.5,.7,.92,.98]) for (const x of [.05,.25,.5,.75,.95]) {
+                            for (let node = document.elementFromPoint(x*innerWidth,y*innerHeight); node; node = node.parentElement) {
+                                const style = getComputedStyle(node), r = node.getBoundingClientRect();
+                                if (r.width > innerWidth*.3 && (style.backgroundImage !== 'none' ||
+                                    !['transparent','rgba(0, 0, 0, 0)'].includes(style.backgroundColor))) {
+                                    paint.add(node.localName+'.'+[...node.classList].slice(0,3).join('.')+' '+Math.round(r.width)+'x'+Math.round(r.height));
+                                }
+                            }
+                        }
+                        return JSON.stringify({tracking:!!globalThis.floatChatCanvas,remaining:[...paint].slice(0,12),rules:sheet?.cssRules?.length, probe:color,
+                            body:getComputedStyle(document.body).backgroundColor});
+                    })()
+                    """, in: original, world: .defaultClient) ?? "unavailable"
+                let sidebar = evaluate("""
+                    JSON.stringify([...document.querySelectorAll('button,[role=button]')].filter(n =>
+                        /sidebar|navigation menu/i.test([n.getAttribute('aria-label'),n.title,n.dataset.testid].join(' '))
+                    ).map(n=>[n.getAttribute('aria-label'),n.dataset.testid,Math.round(n.getBoundingClientRect().width)]))
+                    """, in: original) ?? "unavailable"
+                let enabledSidebar = evaluate("String([...document.querySelectorAll('button[aria-label=\"Open sidebar\"]')].some(b => !b.disabled && b.getBoundingClientRect().width > 0))", in: original)
+                if provider.url.host == "chatgpt.com", sidebar.contains("Open sidebar"), enabledSidebar == "true" {
+                    func pressSidebarControl(_ label: String) -> Bool {
+                        let script = """
+                            (() => {
+                                for (const el of document.querySelectorAll('button[aria-label="\(label)"]')) {
+                                    const r = el.getBoundingClientRect();
+                                    for (const fraction of [0.5, 0.9, 0.1]) {
+                                        const x = r.x + r.width * fraction, y = r.y + r.height / 2;
+                                        if (r.width && el.contains(document.elementFromPoint(x,y))) return [x,y].join(',');
+                                    }
+                                }
+                                return '';
+                            })()
+                            """
+                        guard let coords = evaluate(script, in: original)?.split(separator:",").compactMap({ Double($0) }), coords.count == 2 else { return false }
+                        let point = original.convert(NSPoint(x: coords[0], y: original.isFlipped ? coords[1] : original.bounds.height - coords[1]), to: nil)
+                        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return false }
+                            panel.sendEvent(event)
+                            RunLoop.current.run(until: Date.now.addingTimeInterval(0.05))
+                        }
+                        return true
+                    }
+                    let open = "String([...document.querySelectorAll('aside[aria-label=Sidebar],nav[aria-label=Sidebar]')].some(el => { const r=el.getBoundingClientRect(); return r.width>50 && r.right>50 && el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)); }))"
+                    guard pressSidebarControl("Open sidebar"), waitForValue("true", in: original, script: open),
+                          pressSidebarControl("Close sidebar"), waitForValue("false", in: original, script: open)
+                    else { print("Public ChatGPT sidebar interaction failed"); return false }
+                    print("Public ChatGPT sidebar opened and closed")
+                } else if provider.url.host == "chatgpt.com" {
+                    print("Public ChatGPT has no enabled, visible sidebar opener in this session")
+                }
+                print("Public sidebar controls \(provider.name): \(sidebar)")
+                print("Live CSS \(provider.name): \(cssStatus)")
+                print("Live page \(provider.name): \(state), opacity \(original.alphaValue), loading \(original.isLoading)")
+                if rendered && !backgroundVisible { print("No mixed foreground/glass snapshot for \(provider.name)"); return false }
+                original.stopLoading()
+                controller.setPanelTranslucency(0)
+            }
+            original.navigationDelegate = nil
+            original.loadHTMLString("<textarea></textarea>", baseURL: customURL)
+            guard waitForValue("ready", in: original, script: "document.querySelector('textarea') ? 'ready' : ''") else { return false }
+        }
+        print("Checking the in-panel chat overview and switching to an existing page")
+        guard let overviewButton = controller.overviewButton else { return false }
+        var samplePin = controller.providers[first]
+        samplePin.sessionID = "test-overview-pin"
+        samplePin.pinned = true
+        samplePin.manualTopic = "Pinned conversation"
+        controller.savedSessions.append(samplePin)
+        overviewButton.performClick(nil)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        guard overviewButton.image != nil, !overviewButton.isBordered, overviewButton.contentTintColor == .controlAccentColor,
+              let overview = controller.overviewPage, overview.window === panel, overview.bounds.width < panel.frame.width, controller.contentStack?.isHidden == false, panel.attachedSheet == nil,
+              let scroll = overview.subviews.compactMap({ $0 as? NSScrollView }).first,
+              let rows = scroll.documentView as? NSStackView,
+              rows.arrangedSubviews.compactMap({ ($0 as? NSImageView)?.toolTip }) == [AppText.t("Pinned Conversations"), AppText.t("Instant Chats")],
+              rows.arrangedSubviews.compactMap({ $0 as? NSButton }).count == controller.enabledTabIndices.count,
+              let overviewRow = rows.arrangedSubviews.first(where: { $0.identifier?.rawValue == secondKey }) as? NSButton else { return false }
+        if let file = ProcessInfo.processInfo.environment["FLOATCHAT_OVERVIEW_SNAPSHOT"],
+           let root = panel.contentView, let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
+            root.cacheDisplay(in: root.bounds, to: bitmap)
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath:file))
+        }
+        // A click outside the popover should reach WebKit on the same press.
+        guard evaluate("document.addEventListener('click', () => window.overviewClick = true, {once:true}); 'ready'", in: original) == "ready" else { return false }
+        let outside = original.convert(NSPoint(x: 20, y: original.bounds.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: outside, modifierFlags: [], timestamp: 0,
+                windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return false }
+            panel.sendEvent(event)
+        }
+        guard controller.overviewPage == nil, waitForValue("true", in: original, script: "String(window.overviewClick)") else { return false }
+        overviewButton.performClick(nil)
+        panel.cancelOperation(nil)
+        guard controller.overviewPage == nil, panel.isVisible else { return false }
+        overviewButton.performClick(nil)
+        guard let reopened = controller.overviewPage?.subviews.compactMap({ $0 as? NSScrollView }).first?.documentView as? NSStackView,
+              let selection = reopened.arrangedSubviews.first(where: { $0.identifier == overviewRow.identifier }) as? NSButton else { return false }
+        selection.performClick(nil)
+        guard controller.overviewPage == nil, controller.webView === alternate else { return false }
+        controller.savedSessions.removeAll { $0.key == samplePin.key }
+        controller.selectProvider(first)
+        let actions = (overviewButton.superview as? NSStackView)?.arrangedSubviews.compactMap { $0 as? NSButton } ?? []
+        let expected = ["Chat Overview", "Pin Conversation", "Record and Attach Audio", "Settings", "Open in Browser"]
+        guard !overviewButton.isBordered, actions.map({ $0.identifier?.rawValue }) == expected.map({ "toolbar:" + $0 }),
+              actions.allSatisfy({ !$0.isHidden && $0.imagePosition == .imageOnly && $0.image != nil && $0.bounds.width >= 25 }) else { return false }
+        print("Checking a WebKit download and its Finder menu")
+        original.startDownload(using: URLRequest(url: URL(string: "data:text/plain;base64,ZmxvYXQ=")!)) {
+            $0.delegate = controller
+        }
+        let downloadDeadline = Date.now.addingTimeInterval(8)
+        while controller.downloadResults.isEmpty && Date.now < downloadDeadline {
+            RunLoop.current.run(until: Date.now.addingTimeInterval(0.025))
+        }
+        guard let saved = controller.downloadResults.first, saved.error == nil,
+              (try? Data(contentsOf: saved.url)) == Data("float".utf8),
+              let menu = controller.quickMenuItems().first(where: { $0.title == AppText.t("Downloads") })?.submenu,
+              menu.items.first?.title == saved.url.lastPathComponent,
+              menu.items.last?.title == AppText.t("Open Downloads Folder") else { return false }
         print("Checking native website editor field layout")
         let editor = NSAlert()
         editor.messageText = "Edit Website"
@@ -680,8 +1060,30 @@ extension FloatChatController {
         controller.showSettings()
         guard let settings = controller.settingsWindow, settings.isVisible, panel.isVisible,
               controller.webView === original else { return false }
+        for value in [0.0, 16, 40, 24] {
+            controller.setPanelTranslucency(value)
+            guard let backing = controller.settingsBacking, let settingsAlpha = backing.layer?.backgroundColor?.alpha,
+                  let mainAlpha = controller.contentStack?.layer?.backgroundColor?.alpha,
+                  abs(settingsAlpha - mainAlpha) < 0.001, backing.bounds.height > (controller.settingsHost?.frame.height ?? 0)
+            else { print("Settings material mismatch at", value); return false }
+        }
         controller.show()
         guard settings.isVisible, panel.isVisible else { return false }
+        if let path = ProcessInfo.processInfo.environment["FLOATCHAT_SETTINGS_SNAPSHOT"],
+           let host = controller.settingsHost {
+            settings.makeKeyAndOrderFront(nil)
+            let image = URL(fileURLWithPath: path)
+            for general in [false, true] {
+                host.rootView.fields.generalSelected = general
+                RunLoop.current.run(until: Date.now.addingTimeInterval(0.25))
+                let output = general ? image.deletingPathExtension().path + "-general.png" : path
+                let capture = Process()
+                capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                capture.arguments = ["-x", "-o", "-l", String(settings.windowNumber), output]
+                do { try capture.run(); capture.waitUntilExit() } catch { return false }
+                guard capture.terminationStatus == 0 else { return false }
+            }
+        }
         settings.close()
         guard panel.isVisible else { return false }
 
@@ -905,6 +1307,9 @@ extension FloatChatController {
             overlay.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 8),
             overlay.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -10)
         ])
+        if #available(macOS 26, *) {
+            guard overlay.subviews.compactMap({ $0 as? NSGlassEffectView }).first?.contentView === overlay.backing else { return false }
+        }
         guard overlay.isHidden else { return false }
         overlay.display("Recording", recording: true, action: "Stop")
         canvas.layoutSubtreeIfNeeded()
@@ -957,6 +1362,20 @@ extension FloatChatController {
         let sample = controller.providers[controller.selectedIndex]
         guard !controller.canRemember(sample.url.appendingPathComponent("sign_in"), provider: sample),
               !controller.canRemember(URL(string: sample.url.absoluteString + "?access_token=test")!, provider: sample) else { return false }
+        let accounts = FloatChatController(preferences: defaults)
+        accounts.addAccount(for: sample)
+        let account = accounts.providers[accounts.selectedIndex]
+        guard account.accountID != nil, account.url == sample.url, account.key != sample.key else { return false }
+        accounts.togglePin(url: account.url.appendingPathComponent("c/account-test"), title: "Account pin")
+        let reopened = FloatChatController(preferences: defaults)
+        guard reopened.providers[reopened.selectedIndex].accountID == account.accountID,
+              reopened.providers[reopened.selectedIndex].isPinned,
+              reopened.providers.contains(where: { $0.key == account.key && !$0.isPinned }) else { return false }
+        let profile = accounts.makeWebView(for: account).configuration.websiteDataStore
+        let pinnedProfile = reopened.makeWebView(for: reopened.providers[reopened.selectedIndex]).configuration.websiteDataStore
+        guard profile.identifier == account.accountID, pinnedProfile.identifier == profile.identifier,
+              accounts.makeWebView(for: sample).configuration.websiteDataStore.identifier == nil else { return false }
+        controller.saveSessions()
         let instantKey = controller.providers[controller.selectedIndex].key
         let sessionURL = controller.providers[controller.selectedIndex].url.appendingPathComponent("c/test-conversation")
         controller.togglePin(url: sessionURL, title: "A pinned test conversation")

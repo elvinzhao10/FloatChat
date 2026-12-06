@@ -6,6 +6,7 @@ extension FloatChatController {
         pageURLObservation = view.observe(\.url, options: [.new]) { [weak self] view, _ in
             MainActor.assumeIsolated {
                 guard let self, self.webView === view else { return }
+                self.applySurfaceAppearance()
                 self.dictationPreview.checkAddress(in: view)
                 self.rememberPinnedPage()
                 self.updateWebsiteIdentity()
@@ -50,10 +51,6 @@ extension FloatChatController {
         guard surfaceColor != color else { return }
         surfaceColor = color
         applySurfaceAppearance()
-        if let rgb = color.usingColorSpace(.sRGB) {
-            let brightness = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
-            chromeView?.appearance = NSAppearance(named: brightness < 0.5 ? .darkAqua : .aqua)
-        }
     }
     // Keep the startup and live rules together so reloads and in-page navigation agree.
     static let canvasStylesheet = #"""
@@ -66,19 +63,49 @@ extension FloatChatController {
             const drawer = ':is(#floatchat-canvas, [data-floatchat-drawer])';
             const before = ':is(#floatchat-canvas, [data-floatchat-clear-before])::before';
             const after = ':is(#floatchat-canvas, [data-floatchat-clear-after])::after';
-            let rules = 'html:root, html:root body, ' + canvas + ' { background-color: transparent !important; }'
+            let rules = ':root { --floatchat-header-alpha:' + (globalThis.floatChatHeaderAlpha ?? .8) + '; }'
+                + 'html:root, html:root body, ' + canvas + ' { background-color: transparent !important; background-image: none !important; }'
                 + [backdrop, before, after].join(', ') + ' { background: none !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; box-shadow: none !important; }'
-                + drawer + ' { background-color: rgba(' + drawerTint + ', 0.94) !important; }';
+                + drawer + ' { background-color: rgb(' + drawerTint + ') !important; }';
             if (host === 'chatgpt.com' || host === 'www.chatgpt.com') {
+                // These monochrome controls can have a foreground intended for the
+                // site's original canvas even after the header backing has changed.
+                const ink = '[data-floatchat-header-ink]';
+                const iconButton = ':is(button, [role="button"]):is([aria-label*="sidebar" i], [aria-label*="temporary" i], [aria-label*="侧边栏"], [aria-label*="临时"], [data-testid*="sidebar" i], [data-testid*="temporary" i])';
+                const icon = ink + ' ' + iconButton + ' svg:not(:where(aside *, nav *, dialog *, [role="dialog"] *))';
+                rules += ink + '[data-floatchat-header-ink="light"] { --floatchat-icon-ink:#f4f4f5; }'
+                    + ink + '[data-floatchat-header-ink="dark"] { --floatchat-icon-ink:#222326; }'
+                    + icon + ' { color:var(--floatchat-icon-ink) !important; }'
+                    + icon + ':is([stroke]:not([stroke="none"])), ' + icon + ' [stroke]:not([stroke="none"]) { stroke:var(--floatchat-icon-ink) !important; }'
+                    + icon + ':not([fill="none"], [fill="transparent"]), ' + icon + ' [fill]:not([fill="none"], [fill="transparent"]) { fill:var(--floatchat-icon-ink) !important; }';
                 // Decorative footer layers can have pointer-events:none and paint via pseudo-elements.
                 const footer = ':is(#thread-bottom, #thread-bottom-container, [data-thread-scroll-footer])';
-                const header = ':is(#page-header, #thread-header)';
                 const paint = footer + ' :is(div, span):is([aria-hidden="true"], .pointer-events-none):empty';
-                const edges = [header, header + '::before', header + '::after',
-                    footer, footer + '::before', footer + '::after',
+                // ChatGPT paints the lower half of the card and the space below it on
+                // an outer wrapper's pseudo-elements. The wrapper can span the viewport.
+                // Override only their paint token; preserve the card and its controls.
+                const dock = ':has([data-thread-composer-backdrop] [data-composer-body])';
+                rules += dock + '::before, ' + dock + '::after { --color-surface: transparent !important; }';
+                // On the start page the backdrop can paint its own full-width rectangle.
+                // The separate rounded composer owns the input and its opaque fill.
+                const composerShell = '[data-thread-composer-backdrop]:not([data-composer-body]):has([data-composer-body])';
+                const edges = [composerShell, composerShell + '::before', composerShell + '::after', footer, footer + '::before', footer + '::after',
                     paint, paint + '::before', paint + '::after'];
                 rules += edges.join(', ') + ' { background: none !important; backdrop-filter: none !important; box-shadow: none !important; }';
             }
+            // Blur fine detail behind the toolbar, with an opaque fallback for older renderers.
+            const bar = ':is(#floatchat-canvas, [data-floatchat-bar])';
+            rules += bar + '[data-floatchat-bar="dark"] { background: rgb(38,38,38) !important; }'
+                + bar + '[data-floatchat-bar="light"] { background: rgb(250,250,250) !important; }';
+            // Applying a filter to the header itself makes it a containing block for
+            // fixed descendants (including slide-out sidebars). Blur only a paint layer.
+            rules += '@supports (backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px)) {'
+                + bar + '[data-floatchat-frost] { background:transparent !important; }'
+                + bar + '[data-floatchat-frost]::before { content:""; position:absolute; inset:0;'
+                + 'z-index:-1; pointer-events:none; border-radius:inherit;'
+                + 'backdrop-filter:blur(16px) saturate(85%); -webkit-backdrop-filter:blur(16px) saturate(85%); }'
+                + bar + '[data-floatchat-frost="dark"]::before { background:rgba(30,30,30,var(--floatchat-header-alpha)); }'
+                + bar + '[data-floatchat-frost="light"]::before { background:rgba(250,250,250,var(--floatchat-header-alpha)); }}';
             let sheet = document.getElementById(canvasStyleID);
             if (!sheet) {
                 sheet = document.createElement('style');
@@ -103,23 +130,23 @@ extension FloatChatController {
         return translucent
     }
 
-    func matchPageEdge(_ view: WKWebView) {
-        guard view === webView, let url = view.url else { return }
-        let translucent = setWebBackground(view)
-        let script = #"""
+    static func pageAppearanceScript(translucent: Bool) -> String {
+        #"""
             (() => {
                 const previous = globalThis.floatChatCanvas;
+                if (\#(translucent) && previous?.root === document.documentElement && previous.refresh) return previous.refresh();
                 previous?.stop();
                 const marker = 'data-floatchat-canvas';
                 const drawerMarker = 'data-floatchat-drawer';
                 const composerMarker = 'data-floatchat-composer-backdrop';
                 const pseudoMarkers = ['data-floatchat-clear-before', 'data-floatchat-clear-after'];
                 const host = location.hostname.replace(/^www\./, '');
-                const composerSelector = host === 'chatgpt.com' ? '#prompt-textarea'
+                const preferredComposer = host === 'chatgpt.com' ? '#prompt-textarea'
                     : host === 'claude.ai' ? '.ProseMirror[contenteditable="true"]' : null;
                 const translucent = \#(translucent);
                 \#(Self.canvasStylesheet)
                 const root = document.documentElement;
+                let bars = previous?.bars ?? new Set();
                 let marked = previous?.surfaces ?? new Set();
                 let drawers = previous?.drawers ?? new Set();
                 let composerLayers = previous?.composerLayers ?? new Set();
@@ -136,12 +163,29 @@ extension FloatChatController {
                     }, 40);
                 };
                 const observer = translucent ? new MutationObserver(schedule) : null;
-                const composerResize = translucent && composerSelector ? new ResizeObserver(schedule) : null;
+                const composerResize = translucent ? new ResizeObserver(schedule) : null;
                 const cornerRadii = ['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight'];
                 const isSquare = style => cornerRadii.every(
                     corner => Number.parseFloat(style['border' + corner + 'Radius']) <= 6);
-                const getComposer = () => composerSelector ? document.querySelector(composerSelector) : null;
-                const protectedContent = 'button, input, textarea, [contenteditable], [role="button"], article, [data-message-author-role]';
+                const editable = 'textarea, [contenteditable="true"], [contenteditable="plaintext-only"]';
+                const floatingUI = 'dialog, [role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [popover]';
+                const getComposer = () => {
+                    const preferred = preferredComposer && document.querySelector(preferredComposer);
+                    if (preferred && preferred.getBoundingClientRect().height > 0) return preferred;
+                    // Look only at editors, including a replacement mounted after navigation.
+                    // Prefer the lowest visible editor outside dialogs and message content.
+                    let best = null, lowest = 0;
+                    for (const node of document.querySelectorAll(editable)) {
+                        if (node.closest(floatingUI + ', article, [data-message-author-role]')) continue;
+                        const rect = node.getBoundingClientRect();
+                        if (rect.width >= 80 && rect.height > 0 && rect.top < innerHeight && rect.bottom > lowest) {
+                            lowest = rect.bottom;
+                            best = node;
+                        }
+                    }
+                    return best;
+                };
+                const protectedContent = 'button, input, textarea, [contenteditable], [role="button"], article, img, picture, video, iframe, canvas, svg, pre, [data-message-author-role]';
                 const hasPaint = style => style.backgroundImage !== 'none' || style.boxShadow !== 'none'
                     || (style.backdropFilter && style.backdropFilter !== 'none')
                     || (style.backgroundColor !== 'transparent' && style.backgroundColor !== 'rgba(0, 0, 0, 0)');
@@ -154,6 +198,7 @@ extension FloatChatController {
                 const update = readColor => {
                     const sheet = document.getElementById(canvasStyleID);
                     if (readColor && sheet?.sheet) sheet.sheet.disabled = true;
+                    const nextBars = new Set();
                     const surfaces = new Set();
                     const roots = new Set([root]);
                     if (document.body) roots.add(document.body);
@@ -199,11 +244,21 @@ extension FloatChatController {
                                 const rightEdge = size.right >= innerWidth - 2;
                                 const fullWidth = leftEdge && rightEdge;
                                 const canvas = size.width >= innerWidth * 0.9 && size.height >= innerHeight * 0.5;
-                                const pane = translucent && (leftEdge || rightEdge) && size.width >= innerWidth * 0.24
-                                    && size.width < innerWidth * 0.9 && size.height >= innerHeight * 0.65;
+                                // ChatGPT places its drawer beside a slim, separate navigation rail.
+                                const besideRail = size.left >= 0 && size.left <= Math.min(90, innerWidth * 0.18);
+                                const pane = translucent && size.height >= innerHeight * 0.65 && size.width < innerWidth * 0.9
+                                    && (((leftEdge || rightEdge) && size.width >= innerWidth * 0.24)
+                                        || ((besideRail || rightEdge) && size.width >= 30 && (node.matches(navigation)
+                                            || (size.width >= innerWidth * 0.24 && !!node.querySelector(navigation)))));
+                                const contentPane = translucent && size.width >= innerWidth * 0.36 && size.height >= innerHeight * 0.35
+                                    && (node.matches('main, [role="main"], [role="log"], nav, aside, [role="navigation"]')
+                                        || (size.height >= innerHeight * 0.55 && isSquare(getComputedStyle(node))
+                                            && getComputedStyle(node).overflowY.match(/^(auto|scroll)$/)));
                                 const top = size.width >= innerWidth * 0.55 && size.top <= edgeInset && size.bottom > 1
                                     && size.height <= Math.min(140, innerHeight * 0.25)
-                                    && (fullWidth || (composerSelector && node.matches('header, [role="banner"]')));
+                                    && (fullWidth || node.matches('header, [role="banner"], [role="toolbar"], #page-header, #thread-header')
+                                        || (['fixed','sticky'].includes(getComputedStyle(node).position)
+                                            && !!node.querySelector('button, [role="button"]')));
                                 const bottom = fullWidth && size.top < innerHeight - 2 && size.bottom >= innerHeight - 2;
                                 const insetBottom = !fullWidth && size.left >= -2 && size.left <= edgeInset
                                     && size.right >= innerWidth - edgeInset && size.right <= innerWidth + 2
@@ -214,8 +269,8 @@ extension FloatChatController {
                                     // Keep rounded input cards distinct from the flush or inset backing strip.
                                     insetBackdrops.set(node, isSquare(style));
                                 }
-                                if ((canvas || pane || top || ((bottom || insetBottom) && insetBackdrops.get(node))) && !node.closest(protectedContent)) {
-                                    const modal = node.closest('dialog, [role="dialog"], [aria-modal="true"]');
+                                if ((canvas || pane || contentPane || top || ((bottom || insetBottom) && insetBackdrops.get(node))) && !node.closest(protectedContent)) {
+                                    const modal = node.closest(floatingUI);
                                     if (modal) {
                                         if (!modalNavigation.has(modal)) modalNavigation.set(modal, !!modal.querySelector(navigation));
                                         if (!pane || !modalNavigation.get(modal)) {
@@ -223,8 +278,18 @@ extension FloatChatController {
                                             continue;
                                         }
                                     }
+                                    // Sticky bars can be nested inside a fixed wrapper. Paint
+                                    // the wrapper once, leaving the controls in their original colors.
+                                    if (translucent && top && (node.matches('header, [role="banner"], [role="toolbar"], #page-header, #thread-header')
+                                        || (['sticky','fixed','absolute'].includes(getComputedStyle(node).position)
+                                            && node.querySelector('button, a, [role="button"]')))) {
+                                        nextBars.add(node);
+                                        roots.add(node);
+                                        node = node.parentElement;
+                                        continue;
+                                    }
                                     surfaces.add(node);
-                                    if (composerSelector && !pane && (top || ((bottom || insetBottom) && insetBackdrops.get(node)))
+                                    if (!pane && (top || ((bottom || insetBottom) && insetBackdrops.get(node)))
                                         && isSquare(getComputedStyle(node))) {
                                         edgePaint.add(node);
                                         checkGeneratedPaint(node, size.width, size.width * 0.75);
@@ -255,7 +320,7 @@ extension FloatChatController {
                     const top = sample(1, readColor);
                     const middle = translucent ? sample(Math.floor(innerHeight * 0.42), readColor) : [];
                     if (translucent) {
-                        if (composerSelector) sample(Math.min(18, innerHeight - 1), false);
+                        sample(Math.min(18, innerHeight - 1), false);
                         sample(Math.floor(innerHeight * 0.75), false);
                         sample(innerHeight - 2, false);
                         sample(Math.max(1, innerHeight - edgeInset), false);
@@ -278,7 +343,7 @@ extension FloatChatController {
                                     roots.add(parent);
                                 }
                             };
-                            if (host === 'chatgpt.com' && editor.bottom >= innerHeight * 0.55) {
+                            if (editor.bottom >= innerHeight * 0.55) {
                                 // The bottom paint can be a portal outside the dock, invisible to
                                 // hit tests. Inspect a bounded set of peripheral branches only.
                                 const queue = [...document.body.children].slice(-12);
@@ -346,6 +411,47 @@ extension FloatChatController {
                                 }
                             }
                         }
+                        // ChatGPT splits the titlebar between two coincident layers. A
+                        // second frosted backing paints over the first layer's controls.
+                        if (host === 'chatgpt.com' && nextBars.size > 1) {
+                            const shell = [...nextBars].find(node => node.matches('header.shell-header-controls'));
+                            if (shell) {
+                                const bounds = geometry.get(shell);
+                                for (const node of nextBars) {
+                                    const rect = geometry.get(node);
+                                    if (node !== shell && getComputedStyle(node).pointerEvents === 'none'
+                                        && Math.abs(bounds.left - rect.left) < 1 && Math.abs(bounds.right - rect.right) < 1
+                                        && Math.abs(bounds.top - rect.top) < 1 && Math.abs(bounds.bottom - rect.bottom) < 1) {
+                                        nextBars.delete(node);
+                                    }
+                                }
+                            }
+                        }
+                        // Preserve a website's own filtered header, including its tint.
+                        for (const node of nextBars) {
+                            const style = getComputedStyle(node);
+                            if ((style.backdropFilter || style.webkitBackdropFilter || 'none') !== 'none') nextBars.delete(node);
+                        }
+                        for (const node of bars) if (!nextBars.has(node)) { node.removeAttribute('data-floatchat-bar'); node.removeAttribute('data-floatchat-frost'); node.removeAttribute('data-floatchat-header-ink'); }
+                        for (const node of nextBars) {
+                            const style = getComputedStyle(node);
+                            const rgb = style.color.match(/[0-9.]+/g)?.map(Number);
+                            const brightness = color => color[0]*0.2126 + color[1]*0.7152 + color[2]*0.0722;
+                            const dark = rgb && brightness(rgb) > 128;
+                            const tone = dark ? 'dark' : 'light';
+                            const originalBacking = !node.hasAttribute('data-floatchat-bar') && /^rgb\(/.test(style.backgroundColor);
+                            if (host === 'chatgpt.com') {
+                                const darkBacking = originalBacking ? brightness(style.backgroundColor.match(/[0-9.]+/g).map(Number)) < 128 : dark;
+                                node.setAttribute('data-floatchat-header-ink', darkBacking ? 'light' : 'dark');
+                            }
+                            if (originalBacking) continue;
+                            node.setAttribute('data-floatchat-bar', tone);
+                            if (['sticky','fixed'].includes(style.position)
+                                && (node.hasAttribute('data-floatchat-frost') || getComputedStyle(node,'::before').content === 'none')) {
+                                node.setAttribute('data-floatchat-frost', tone);
+                            } else { node.removeAttribute('data-floatchat-frost'); }
+                        }
+                        bars = nextBars;
                         composerLayers = reconcile(composerLayers, nextComposerLayers, composerMarker);
                         pseudoLayers = pseudoLayers.map((nodes, index) => reconcile(nodes, nextPseudoLayers[index], pseudoMarkers[index]));
                         for (const node of marked) {
@@ -384,6 +490,7 @@ extension FloatChatController {
                             watched = roots;
                         }
                     } else {
+                        for (const node of bars) { node.removeAttribute('data-floatchat-bar'); node.removeAttribute('data-floatchat-frost'); node.removeAttribute('data-floatchat-header-ink'); }
                         for (const node of marked) node.removeAttribute(marker);
                         for (const node of drawers) node.removeAttribute(drawerMarker);
                         for (const node of composerLayers) node.removeAttribute(composerMarker);
@@ -401,31 +508,54 @@ extension FloatChatController {
                         if (watched.has(event.target) && /^(transform|translate|width|left|right|opacity)$/.test(event.propertyName)) schedule();
                     };
                     const onComposerAction = event => {
-                        const composer = getComposer();
+                        const composer = observedComposer;
                         if (composer && event.target instanceof Element
                             && (composer.contains(event.target) || event.target.contains(composer)
                                 || event.target.closest('[data-testid="send-button"], [data-testid="stop-button"]'))) schedule();
                     };
+                    // SPA hydration can mount an entire chat below an initially empty
+                    // wrapper, beyond any of the sampled ancestors. Observe structure,
+                    // ignoring token/text updates and activity inside chat messages.
+                    const landmarks = 'main, nav, aside, header, footer, [role="main"], [role="log"], '
+                        + '[role="navigation"], form, ' + editable;
+                    const hydration = new MutationObserver(records => {
+                        if (pending !== null) return;
+                        for (const record of records) {
+                            if (watched.has(record.target) || record.target.closest?.(protectedContent)) continue;
+                            for (const node of record.addedNodes) {
+                                if (node.nodeType === 1 && (node.matches(landmarks) || node.querySelector(landmarks))) {
+                                    schedule();
+                                    return;
+                                }
+                            }
+                        }
+                    });
+                    hydration.observe(root, {childList:true, subtree:true});
                     window.addEventListener('resize', schedule);
+                    document.addEventListener('scrollend', schedule, true);
                     document.addEventListener('transitionend', onTransition);
-                    if (composerSelector) {
-                        document.addEventListener('focusin', onComposerAction, true);
-                        document.addEventListener('submit', onComposerAction, true);
-                        document.addEventListener('click', onComposerAction, true);
-                    }
+                    document.addEventListener('focusin', onComposerAction, true);
+                    document.addEventListener('submit', onComposerAction, true);
+                    document.addEventListener('click', onComposerAction, true);
                     globalThis.floatChatCanvas = {
+                        root,
+                        refresh() { return update(true); },
+                        get bars() { return bars; },
                         get surfaces() { return marked; },
                         get drawers() { return drawers; },
                         get composerLayers() { return composerLayers; },
                         get pseudoLayers() { return pseudoLayers; },
                         get tint() { return drawerTint; },
                         stop() {
+                            this.refresh = null;
+                            hydration.disconnect();
                             observer.disconnect();
                             composerResize?.disconnect();
                             document.removeEventListener('focusin', onComposerAction, true);
                             document.removeEventListener('submit', onComposerAction, true);
                             document.removeEventListener('click', onComposerAction, true);
                             window.removeEventListener('resize', schedule);
+                            document.removeEventListener('scrollend', schedule, true);
                             document.removeEventListener('transitionend', onTransition);
                             if (pending !== null) clearTimeout(pending);
                         }
@@ -436,6 +566,18 @@ extension FloatChatController {
                 return color;
             })()
             """#
+    }
+
+    // Keep enough tint on scrolling website headers to conceal text passing underneath.
+    var webHeaderAlphaScript: String {
+        let alpha = 1 - 0.3 * effectivePanelTranslucency / 40
+        return "globalThis.floatChatHeaderAlpha = \(alpha); document.getElementById('floatchat-canvas')?.sheet?.cssRules[0]?.style.setProperty('--floatchat-header-alpha', String(globalThis.floatChatHeaderAlpha));"
+    }
+
+    func matchPageEdge(_ view: WKWebView) {
+        guard view === webView, let url = view.url else { return }
+        let translucent = setWebBackground(view)
+        let script = (translucent ? webHeaderAlphaScript : "") + Self.pageAppearanceScript(translucent: translucent)
         view.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak self, weak view] result in
             guard let self, let view, self.webView === view, view.url == url,
                   case .success(let value) = result, let rgb = value as? [Double], rgb.count == 3 else { return }

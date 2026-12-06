@@ -12,7 +12,6 @@ final class MenuController: NSObject, NSMenuDelegate {
         super.init()
         menu.delegate = self
         menu.autoenablesItems = false
-        rebuild()
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) { rebuild() }

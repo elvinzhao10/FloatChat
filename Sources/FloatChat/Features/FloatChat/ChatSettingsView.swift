@@ -4,11 +4,9 @@ import ServiceManagement
 final class ChatSettingsFields: ObservableObject {
     @Published var name = ""
     @Published var address = ""
+    @Published var generalSelected = false
     @Published var invalid = false
-    @Published var hovered: String?
     @Published var draggedGroup: Bool?
-    @Published var zoomRow: String?
-    @Published var zoomDraft = 1.0
     @Published var panelTranslucency = 0.0
 }
 
@@ -78,10 +76,10 @@ struct ChatSettingsView: View {
     private func groupHeader(_ pinned: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary)
-            Text(AppText.t(pinned ? "Pinned Conversations" : "Instant Chats")).font(.caption.weight(.semibold))
+            Image(systemName: pinned ? "pin.fill" : "bubble.left")
             Spacer()
         }.padding(.vertical, 4).foregroundStyle(.secondary)
-            .help(AppText.t("Drag to move this group"))
+            .help(AppText.t(pinned ? "Pinned Conversations" : "Instant Chats") + " · " + AppText.t("Drag to move this group"))
             .onDrag {
                 fields.draggedGroup = pinned
                 let item = NSItemProvider()
@@ -132,63 +130,53 @@ struct ChatSettingsView: View {
                 .labelsHidden().toggleStyle(.switch).controlSize(.small)
                 .help(AppText.t("Show in the chat strip"))
             if provider.pinned {
-                Button(AppText.t("Unpin & close")) { unpin(provider.index) }
-                    .buttonStyle(.link).font(.caption)
+                Button { unpin(provider.index) } label: { Image(systemName: "pin.slash") }
+                    .buttonStyle(.plain).help(AppText.t("Unpin & close"))
+                    .accessibilityLabel(AppText.t("Unpin & close") + " " + provider.name)
             } else {
                 Button { remove(provider.index) } label: {
-                    Image(systemName: "trash").foregroundStyle(fields.hovered == provider.id ? .red : .secondary)
-                }.buttonStyle(.plain).opacity(fields.hovered == provider.id ? 1 : 0.35)
+                    Image(systemName: "trash")
+                }.buttonStyle(.plain)
                     .help(AppText.t("Remove Website")).accessibilityLabel(AppText.t("Remove Website") + " " + provider.name)
                     .disabled(providers.count == 1)
             }
-        }.padding(.vertical, 4).onHover { inside in fields.hovered = inside ? provider.id : nil }
+        }.padding(.vertical, 4)
             .listRowBackground(Color.clear)
     }
     private func zoomControl(_ provider: Row) -> some View {
-        let showing = Binding(get: { fields.zoomRow == provider.id }, set: {
-            if !$0 && fields.zoomRow == provider.id { fields.zoomRow = nil }
+        let title = AppText.t("Website Zoom") + " · " + provider.name
+        let zoom = Binding(get: { zoomFor(provider.id) }, set: { value in
+            let rounded = (value * 20).rounded() / 20
+            if rounded != zoomFor(provider.id) { setZoom(provider.id, rounded) }
         })
-        let zoom = Binding(get: { fields.zoomDraft }, set: {
-            setZoom(provider.id, $0)
-            fields.zoomDraft = $0
-        })
-        let percent = zoomFor(provider.id).formatted(.percent.precision(.fractionLength(0)))
-        return Button {
-            fields.zoomDraft = zoomFor(provider.id)
-            fields.zoomRow = provider.id
-        } label: {
-            Text(percent).font(.caption.monospacedDigit())
-        }
-        .buttonStyle(.borderless)
-        .help(AppText.t("Website Zoom"))
-        .accessibilityLabel(AppText.t("Website Zoom") + " " + percent)
-        .popover(isPresented: showing) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(AppText.t("Website Zoom")).font(.headline)
-                Slider(value: zoom, in: 0.6...2, step: 0.05) { Text(AppText.t("Website Zoom")) }
-                    .labelsHidden()
-                HStack {
-                    Text(fields.zoomDraft.formatted(.percent.precision(.fractionLength(0)))).monospacedDigit()
-                    Spacer()
-                    Button(AppText.t("Actual Size")) { zoom.wrappedValue = 1 }
-                }
+        return HStack(spacing: 5) {
+            Slider(value: zoom, in: 0.6...2) { Text(title) }
+                .labelsHidden().frame(width: 66)
+            Button { zoom.wrappedValue = 1 } label: {
+                Text(zoom.wrappedValue.formatted(.percent.precision(.fractionLength(0))))
+                    .font(.caption.monospacedDigit()).frame(width: 36, alignment: .trailing)
             }
-            .padding(14)
-            .frame(width: 210)
+            .buttonStyle(.plain).help(AppText.t("Actual Size"))
+            .accessibilityLabel(AppText.t("Actual Size") + " · " + provider.name)
         }
     }
 
     var body: some View {
-        TabView {
-            chats.tabItem { Label(AppText.t("Chats"), systemImage: "bubble.left.and.bubble.right") }
-            general.tabItem { Label(AppText.t("General"), systemImage: "gearshape") }
-        }.padding(14).frame(width: 480, height: 520)
+        VStack(spacing: 6) {
+            Picker(AppText.t("Settings"), selection: $fields.generalSelected) {
+                Label(AppText.t("Chats"), systemImage: "bubble.left.and.bubble.right").tag(false)
+                Label(AppText.t("General"), systemImage: "gearshape").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.top, 12)
+            if fields.generalSelected { general } else { chats }
+        }
+        .toggleStyle(.switch).controlSize(.small)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
     }
 
     private var chats: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(AppText.t("Drag rows or group handles to arrange."))
-                .font(.callout).foregroundStyle(.secondary)
             List {
                 ForEach(pinnedFirst ? [true, false] : [false, true], id: \.self) { pinned in
                     if !pinned || providers.contains(where: \.pinned) {
@@ -260,12 +248,12 @@ struct ChatSettingsView: View {
                         }
                         .labelsHidden()
                         .frame(width: 140)
-                        Text((fields.panelTranslucency / 100).formatted(.percent.precision(.fractionLength(0))))
+                        Text((fields.panelTranslucency / 40).formatted(.percent.precision(.fractionLength(0))))
                             .monospacedDigit()
                             .frame(minWidth: 34, alignment: .trailing)
                     }
                 } label: {
-                    settingLabel("Translucency", help: "Let the desktop show through website backgrounds while keeping text and controls opaque.")
+                    settingLabel("Translucency", help: "Reveal more of the blurred glass behind the page. Text, images and controls stay at full opacity.")
                 }
                 Picker(AppText.t("Open window at"), selection: panelSetting(centerOnOpen, "centerOnOpen")) {
                     Text(AppText.t("Last position")).tag(false)
@@ -280,11 +268,10 @@ struct ChatSettingsView: View {
                 if #available(macOS 14.2, *) {
                     Toggle(AppText.t("Website Dictation"),
                            isOn: panelSetting(websiteMacAudio, "websiteMacAudio"))
-                    if websiteMacAudio {
-                        Toggle(AppText.t("Preview dictation when hidden"),
-                               isOn: panelSetting(hiddenDictationPreview, "hiddenDictationPreview"))
-                            .help(AppText.t("Click the dictation dot for live on-device captions on supported Macs. The website’s returned text can appear after you finish."))
-                    }
+                    Toggle(AppText.t("Preview dictation when hidden"),
+                           isOn: panelSetting(hiddenDictationPreview, "hiddenDictationPreview"))
+                        .disabled(!websiteMacAudio)
+                        .help(AppText.t("Click the dictation dot for live on-device captions on supported Macs. The website’s returned text can appear after you finish."))
                 }
                 Toggle(AppText.t("Keep a copy in Downloads"),
                        isOn: panelSetting(keepRecordingCopyInDownloads, "keepRecordingCopyInDownloads"))
@@ -329,6 +316,6 @@ struct ChatSettingsView: View {
                        action: clearWebsiteData)
                     .disabled(clearingWebsiteData)
             }
-        }.formStyle(.grouped)
+        }.formStyle(.grouped).scrollContentBackground(.hidden)
     }
 }

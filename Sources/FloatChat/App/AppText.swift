@@ -26,6 +26,9 @@ enum AppText {
         return text
     }
     private static let chinese: [String: String] = [
+        "Add Another Account": "添加另一个账号", "Rename Account": "重命名账号",
+        "Download failed": "下载失败", "Downloads": "下载", "Downloading…": "正在下载…", "Open Downloads Folder": "打开下载文件夹",
+        "Chat Overview": "聊天总览", "More Actions": "更多操作",
         "Website Icon": "网站图标", "Choose Icon…": "选取图标…", "Use Website Icon": "使用网站图标",
         "Couldn’t use this icon.": "无法使用此图标。", "Choose a PNG, JPEG, GIF, ICO, or WebP image under 5 MB.": "请选择小于 5 MB 的 PNG、JPEG、GIF、ICO 或 WebP 图片。",
         "Floating Window": "悬浮窗口", "Translucency": "透明度",
@@ -115,7 +118,7 @@ enum AppText {
         "Show reply indicator": "显示回复指示灯",
         "Chat is generating. Click to reopen or drag to move.": "正在生成回复。点按打开聊天，或拖动指示灯。",
         "Background replies have a small ring on their tab. A movable dot appears when the window is hidden.": "后台生成回复的标签会显示小圆环。窗口隐藏时，会显示可拖动的指示灯。",
-        "Let the desktop show through website backgrounds while keeping text and controls opaque.": "让桌面透过网页背景显示，同时保持文字和控件清晰。",
+        "Reveal more of the blurred glass behind the page. Text, images and controls stay at full opacity.": "调整网页背景下方的毛玻璃效果。文字、图片和控件保持不透明。",
         "Hide the chat window when you click elsewhere. Settings can stay open alongside it.": "点按其他位置时隐藏聊天窗口。设置窗口可以同时保持打开。",
         "Help": "帮助",
         "Check for Updates…": "检查更新…", "Edit Website": "编辑网站",

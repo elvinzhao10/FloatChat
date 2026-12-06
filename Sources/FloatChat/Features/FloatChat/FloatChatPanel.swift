@@ -12,6 +12,10 @@ final class FloatChatPanel: NSPanel {
     /// companion chat and `minSize` (400), so the thread reads as a narrow column without the
     /// squat look of the new app's 470-wide window cut down to 560 tall.
     static let defaultSize = NSSize(width: 420, height: 560)
+    var dismissChatOverview: (() -> Bool)?
+    var onPointerDown: ((NSPoint) -> Void)?
+    var onChatOverview: (() -> Void)?
+    var onCycleTab: ((Int) -> Void)?
     var onSelectProvider: ((Int) -> Void)?
     var onCancel: (() -> Void)?
     var onResignKey: (() -> Void)?
@@ -170,6 +174,7 @@ final class FloatChatPanel: NSPanel {
     /// Esc (when the page doesn't handle it) hides the panel.
     override func cancelOperation(_ sender: Any?) {
         guard (firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
+        if dismissChatOverview?() == true { return }
         onCancel?()
     }
 
@@ -245,6 +250,9 @@ final class FloatChatPanel: NSPanel {
     /// Catches the panel's local shortcuts before the web view sees them. Done here rather
     /// than in `performKeyEquivalent` so combos without ⌘ (e.g. ⌥R, F5) work too.
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown || event.type == .rightMouseDown {
+            onPointerDown?(event.locationInWindow)
+        }
         if event.type == .keyDown {
             // A retained WebKit responder can outlive its window attachment.
             if let view = firstResponder as? NSView, view.window !== self {
@@ -253,6 +261,12 @@ final class FloatChatPanel: NSPanel {
             }
             if (firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
                handleLocalShortcut(event) { return }
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if event.keyCode == 48, modifiers == .control || modifiers == [.control, .shift],
+               (firstResponder as? NSTextInputClient)?.hasMarkedText() != true, let onCycleTab {
+                onCycleTab(modifiers.contains(.shift) ? -1 : 1)
+                return
+            }
         }
         super.sendEvent(event)
     }
@@ -280,6 +294,10 @@ final class FloatChatPanel: NSPanel {
                 onPageZoom?(nil); return true
             default: break
             }
+        }
+        if modifiers == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "f", let onChatOverview {
+            onChatOverview()
+            return true
         }
         if modifiers == .command {
             if let text = event.charactersIgnoringModifiers, let number = Int(text), (1...9).contains(number) {

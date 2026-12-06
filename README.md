@@ -28,12 +28,13 @@ For ad-hoc-signed builds such as 0.4.0, macOS may require a first-launch approva
 
 | To… | Do this |
 | --- | --- |
-| Switch chats | Click a provider icon or press **⌘1–9**. Scroll the icon strip to reach more tabs. |
-| Keep a conversation | Click the pin to save its link. Instant chats and pins share the same strip. Pinned tabs have a small pin badge. Hover a pin for its topic or right-click it to unpin and close it. |
+| Switch chats | Click a provider icon or press **⌘1–9**. Click the **Chat Overview** icon or press **⇧⌘F** to browse pinned conversations and instant chats in a popover above the current chat. Press **⌃Tab** or **⌃⇧Tab** to cycle through visible tabs, including pins. Right-click any tab and choose **Switch Chat** to find a pin by topic and account. |
+| Use a second account | Right-click a tab and choose **Add Another Account**. Sign in on the new tab. Its pins retain that login. |
+| Keep a conversation | Click the pin to save its link. Instant chats and pins share the same strip. Pinned tabs have a small pin badge. Hover a pin for its account and topic. Right-click it to rename or close it. |
 | Adjust page size | Press **⌘+**, **⌘−**, or **⌘0** to reset. Use the percentage next to any chat in **Settings → Chats** for a slider. Each pinned chat can have its own zoom. |
 | Move or resize | Drag the top edge to move, drag the corner to resize, or double-click the header to expand and restore. |
-| Continue in your browser | Click the arrow to open the current page in your default browser. Use it when a provider requires a browser for sign-in or uploads. |
-| Attach or download a file | Use the site’s upload button, paste, or drag a file in where supported. Completed downloads go to Downloads. Click **Show in Finder** to reveal one. |
+| Continue in your browser | Choose **Open in Browser** in the toolbar to open the current page in your default browser. Use it when a provider requires a browser for sign-in or uploads. |
+| Attach or download a file | Use the site’s upload button, paste, or drag a file in where supported. Completed downloads go to Downloads. Choose **Downloads** from the Float Chat menu bar icon to see progress or select a recent file to reveal it in Finder. |
 
 ## Record audio or dictate
 
@@ -55,7 +56,7 @@ On macOS 14.2 or later, recording and website dictation can include your microph
 
 <p align="center"><img src="docs/images/websites.png" width="460" alt="Chats settings with website name, address and add button at the bottom"></p>
 
-Settings can stay open beside the floating window. In **Chats**, drag to reorder, hide sites with their switches, click the pencil to change a built-in or custom site’s name or address, or rename a pin. Click a website’s icon to choose a local image, restore the site’s icon, or refresh it. Right-click a tab to check its hostname or change its zoom. In **General → Floating Window**, choose the last or default position, hide the window on outside clicks, or adjust **Translucency** with a slider. Text and controls stay opaque. macOS 26 and later use Liquid Glass.
+Settings can stay open beside the floating window. In **Chats**, drag to reorder, hide sites with their switches, click the pencil to change a built-in or custom site’s name or address, or rename a pin. Click a website’s icon to choose a local image, restore the site’s icon, or refresh it. Right-click a tab to check its hostname or change its zoom. In **General → Floating Window**, choose the last or default position, hide the window on outside clicks, or adjust **Translucency** with a slider. The slider reveals blurred glass behind page backgrounds. Text, icons, and embedded media keep their original opacity. macOS 26 and later use Liquid Glass.
 
 <p align="center"><img src="docs/images/general.png" width="460" alt="General settings with the Translucency slider and separate retention timers for instant and pinned chats"></p>
 

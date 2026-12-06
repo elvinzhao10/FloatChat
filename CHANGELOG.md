@@ -1,5 +1,12 @@
 # FloatChat version history
 
+## 0.5.1
+
+- Open Chat Overview from the toolbar to switch between pinned conversations and instant chats. Add another account for the same provider with a separate sign-in.
+- Native Liquid Glass follows the window’s translucency in Settings, the chat overview, and recording controls on macOS 26 and later.
+- Keep chat controls legible over translucent pages, including the sidebar and temporary-chat buttons in ChatGPT’s Chat/Work header.
+- Track downloads in the menu bar and reveal completed files in Finder.
+
 ## 0.4.0
 
 - Record your microphone and Mac playback, including audio routed through headphones. Recordings continue when you hide the window or switch chats, and supported ChatGPT composers receive the audio in the originating chat.

@@ -153,11 +153,12 @@ extension FloatChatController {
         guard webView == nil, let contentStack else { return }
         prunePages()
         let cached = takeParkedPage(for: providers[selectedIndex])
-        let view = cached?.view ?? makeWebView()
+        let view = cached?.view ?? makeWebView(for: providers[selectedIndex])
         webView = view
+        applySurfaceAppearance()
         generationIndicator.stopWatching(view)
         failureURL = cached?.failureURL
-        view.setAllMediaPlaybackSuspended(false)
+        if cached != nil { view.setAllMediaPlaybackSuspended(false) }
         view.pageZoom = zoom(for: providers[selectedIndex])
         contentStack.addArrangedSubview(view)
         if let resizeGrip { contentStack.addSubview(resizeGrip, positioned: .above, relativeTo: nil) }
@@ -167,16 +168,15 @@ extension FloatChatController {
         }
         updateTabSelection()
         updateWebsiteIdentity()
-        updateStatus()
         if cached == nil { view.load(pageRequest(chatURL)) }
         trackPageLoad(view)
         focusSelectedPage()
         attachPendingRecording()
     }
 
-    private func makeWebView() -> WKWebView {
+    func makeWebView(for provider: Provider) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
+        config.websiteDataStore = provider.accountID.map { WKWebsiteDataStore(forIdentifier: $0) } ?? .default()
         config.mediaTypesRequiringUserActionForPlayback = .all
         config.userContentController.addScriptMessageHandler(websiteAudioRelay, contentWorld: .page,
                                                               name: WebsiteAudioRelay.handler)
@@ -208,6 +208,7 @@ extension FloatChatController {
     """
 
     func focusSelectedPage() {
+        guard overviewPage == nil else { return }
         guard let panel, let webView, webView.window === panel else { return }
         panel.keyboardPage = webView
         panel.focusKeyboardPage()
@@ -217,10 +218,12 @@ extension FloatChatController {
     private func focusComposer() {
         // Best effort: chatgpt.com's composer is a contenteditable #prompt-textarea.
         webView?.evaluateJavaScript("""
-            const active = document.activeElement;
-            if (!active?.isContentEditable && !active?.matches('input, textarea, select, iframe')) {
-                document.querySelector('#prompt-textarea, [contenteditable="true"][role="textbox"], textarea')?.focus();
-            }
+            (() => {
+                const active = document.activeElement;
+                if (!active?.isContentEditable && !active?.matches('input, textarea, select, iframe')) {
+                    document.querySelector('#prompt-textarea, [contenteditable="true"][role="textbox"], textarea')?.focus({preventScroll:true});
+                }
+            })()
             """)
     }
 
@@ -464,27 +467,78 @@ extension FloatChatController: WKUIDelegate, WKNavigationDelegate, WKDownloadDel
     /// floating panel, which may be hidden by the time a slow download asks for a destination.
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String, completionHandler: @escaping @MainActor (URL?) -> Void) {
-        let destination = Self.uniqueDownloadURL(suggestedFilename: suggestedFilename, reserved: Set(downloads.values.map(\.destination)))
+        let destination = Self.uniqueDownloadURL(suggestedFilename: suggestedFilename, reserved: Set(downloads.values.map(\.destination)), in: downloadDirectory)
         downloads[ObjectIdentifier(download)] = (download, destination)
+        updateDownloadsMenu()
         log.info("Download started")
         completionHandler(destination)
     }
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let destination = downloads.removeValue(forKey: ObjectIdentifier(download))?.destination else { return }
-        guard panel?.isVisible == true else { return }
-        recentDownload = destination
-        updateStatus()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-            guard self?.recentDownload == destination else { return }
-            self?.recentDownload = nil
-            self?.updateStatus()
-        }
+        recordDownload(destination, error: nil)
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        downloads.removeValue(forKey: ObjectIdentifier(download))
+        let entry = downloads.removeValue(forKey: ObjectIdentifier(download))
+        if let entry, (error as NSError).code != NSURLErrorCancelled {
+            recordDownload(entry.destination, error: error.localizedDescription)
+        } else {
+            updateDownloadsMenu()
+        }
         log.error("Download failed with code \((error as NSError).code)")
+    }
+
+    private func recordDownload(_ url: URL, error: String?) {
+        downloadResults.insert((url, error), at: 0)
+        downloadResults = Array(downloadResults.prefix(8))
+        updateDownloadsMenu()
+    }
+
+    func updateDownloadsMenu() {
+        if let activeDownloadsMenu { populateDownloadsMenu(activeDownloadsMenu) }
+    }
+
+    func downloadsMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: AppText.t("Downloads"), action: nil, keyEquivalent: "")
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        populateDownloadsMenu(menu)
+        activeDownloadsMenu = menu
+        item.submenu = menu
+        return item
+    }
+
+    private func populateDownloadsMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        for entry in downloads.values.sorted(by: { $0.destination.lastPathComponent < $1.destination.lastPathComponent }) {
+            let name = entry.destination.lastPathComponent
+            let item = menu.addItem(withTitle: name, action: nil, keyEquivalent: "")
+            let row = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 42))
+            let label = NSTextField(labelWithString: name)
+            label.lineBreakMode = .byTruncatingMiddle
+            label.frame = NSRect(x: 14, y: 20, width: 192, height: 18)
+            let progress = NSProgressIndicator(frame: NSRect(x: 14, y: 7, width: 192, height: 9))
+            progress.controlSize = .small
+            progress.observedProgress = entry.download.progress
+            progress.setAccessibilityLabel(AppText.t("Downloading…") + " " + name)
+            row.addSubview(label)
+            row.addSubview(progress)
+            item.view = row
+            item.isEnabled = false
+        }
+        for result in downloadResults {
+            let url = result.url
+            let name = result.error == nil ? url.lastPathComponent : AppText.t("Download failed") + " · " + url.lastPathComponent
+            let item = ActionMenuItem(name) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            item.toolTip = result.error ?? AppText.t("Show in Finder")
+            item.image = NSImage(systemSymbolName: result.error == nil ? "doc" : "exclamationmark.triangle", accessibilityDescription: nil)
+            item.isEnabled = result.error == nil && FileManager.default.fileExists(atPath: url.path)
+            menu.addItem(item)
+        }
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let folder = downloadDirectory
+        menu.addItem(ActionMenuItem(AppText.t("Open Downloads Folder")) { NSWorkspace.shared.open(folder) })
     }
 }
 

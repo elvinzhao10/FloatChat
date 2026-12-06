@@ -18,6 +18,7 @@ final class FloatChatController: NSObject {
         var pinned: Bool? = nil
         var manualTopic: String? = nil
         var builtInKey: String? = nil
+        var accountID: UUID? = nil
         var key: String { sessionID ?? builtInKey ?? url.absoluteString }
         var isPinned: Bool { pinned == true }
     }
@@ -34,8 +35,8 @@ final class FloatChatController: NSObject {
         Provider(name: "豆包 · Doubao", url: doubaoURL),
     ]
     let preferences: UserDefaults
-    private var customProviders: [Provider] = []
-    var savedSessions: [Provider] = []
+    private var customProviders: [Provider] = [] { didSet { cachedProviders = nil } }
+    var savedSessions: [Provider] = [] { didSet { cachedProviders = nil } }
     let pinnedDrafts = PinnedDrafts()
     let generationIndicator = GenerationIndicator()
     let meetingRecorder = MeetingRecorder()
@@ -54,10 +55,12 @@ final class FloatChatController: NSObject {
     weak var hiddenMicrophonePage: WKWebView?
     var hiddenMicrophoneGrace: Task<Void, Never>?
     private weak var pinButton: NSButton?
-    private var deletedURLs: Set<String> = []
-    var providerOrder: [String] = []
+    private var deletedURLs: Set<String> = [] { didSet { cachedProviders = nil } }
+    var providerOrder: [String] = [] { didSet { cachedProviders = nil } }
 
-    init(preferences: UserDefaults = .standard) {
+    let downloadDirectory: URL
+    init(preferences: UserDefaults = .standard, downloadDirectory: URL = .downloadsDirectory) {
+        self.downloadDirectory = downloadDirectory
         self.preferences = preferences
         super.init()
         if let data = preferences.data(forKey: "customProviders"),
@@ -81,7 +84,8 @@ final class FloatChatController: NSObject {
         if let data = preferences.data(forKey: "pinnedSessions"), let stored = try? JSONDecoder().decode([Provider].self, from: data) {
             var seen = Set<String>()
             savedSessions = stored.filter { item in
-                guard item.sessionID != nil, item.isPinned, ProviderAddress.parse(item.url.absoluteString) != nil, seen.insert(item.key).inserted else { return false }
+                guard item.sessionID != nil, ProviderAddress.parse(item.url.absoluteString) != nil, seen.insert(item.key).inserted else { return false }
+                if !item.isPinned { return item.accountID?.uuidString == item.sessionID && item.conversationURL == nil }
                 guard let target = item.conversationURL else { return false }
                 return Self.isConversationURL(target, provider: item)
             }
@@ -109,19 +113,26 @@ final class FloatChatController: NSObject {
         } + customProviders.filter { $0.builtInKey == nil }
     }
 
+    private var cachedProviders: [Provider]?
     var providers: [Provider] {
+        if let cachedProviders { return cachedProviders }
         let available = (websites + savedSessions).filter { !deletedURLs.contains($0.key) }
-        return available.enumerated().sorted { lhs, rhs in
+        let ordered = available.enumerated().sorted { lhs, rhs in
             let a = providerOrder.firstIndex(of: lhs.element.key) ?? (providerOrder.count + lhs.offset)
             let b = providerOrder.firstIndex(of: rhs.element.key) ?? (providerOrder.count + rhs.offset)
             return a < b
         }.map(\.element)
+        cachedProviders = ordered
+        return ordered
     }
 
     var disabledURLs: Set<String> = []
     var pinnedFirst: Bool { preferences.bool(forKey: "pinnedFirst") }
     var language: String { preferences.string(forKey: "appLanguage") ?? "en" }
     var settingsWindow: NSWindow?
+    private(set) weak var settingsHost: NSHostingView<ChatSettingsView>?
+    private(set) weak var settingsBacking: NSView?
+    private weak var actionBacking: NSView?
     private var clearingWebsiteData = false
     var panelTranslucency: Double {
         let legacyValue = preferences.bool(forKey: "glassEnabled") ? 16.0 : 0.0
@@ -138,7 +149,11 @@ final class FloatChatController: NSObject {
         preferences.set(value, forKey: "panelTranslucency")
         settingsFields.panelTranslucency = panelTranslucency
         applySurfaceAppearance()
-        if wasTranslucent != (effectivePanelTranslucency > 0) { refreshWebTranslucency() }
+        if wasTranslucent != (effectivePanelTranslucency > 0) {
+            refreshWebTranslucency()
+        } else if wasTranslucent {
+            webView?.evaluateJavaScript(webHeaderAlphaScript, in: nil, in: .defaultClient, completionHandler: nil)
+        }
     }
 
     private func refreshWebTranslucency() {
@@ -146,7 +161,7 @@ final class FloatChatController: NSObject {
             configureScripts(view.configuration.userContentController)
             setWebBackground(view)
             if effectivePanelTranslucency == 0, view !== webView {
-                view.evaluateJavaScript("document.getElementById('floatchat-canvas')?.remove()",
+                view.evaluateJavaScript(Self.pageAppearanceScript(translucent: false),
                                         in: nil, in: .defaultClient, completionHandler: nil)
             }
         }
@@ -158,13 +173,30 @@ final class FloatChatController: NSObject {
 
     func applySurfaceAppearance() {
         let translucency = effectivePanelTranslucency
-        // Change only the shared background. Control and web text layers stay opaque.
-        contentStack?.layer?.backgroundColor = surfaceColor.withAlphaComponent(1 - translucency / 100).cgColor
-        let hidden = translucency == 0
-        if glassBackdrop?.isHidden != hidden {
-            glassBackdrop?.isHidden = hidden
-            panel?.invalidateShadow()
+        // Composite the page-colored backing over glass; foreground content stays opaque.
+        let backingOpacity = 1 - translucency / 40
+        let color = surfaceColor.withAlphaComponent(backingOpacity).cgColor
+        let systemAppearance = NSApp.effectiveAppearance
+        let appearance: NSAppearance?
+        if let rgb = surfaceColor.usingColorSpace(.sRGB) {
+            let systemDark = systemAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let glassLevel: CGFloat = systemDark ? 0.12 : 0.94
+            func linear(_ channel: CGFloat) -> CGFloat {
+                let blended = channel * backingOpacity + glassLevel * (1 - backingOpacity)
+                return blended <= 0.04045 ? blended / 12.92 : pow((blended + 0.055) / 1.055, 2.4)
+            }
+            let luminance = 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+            appearance = NSAppearance(named: luminance > 0.18 ? .aqua : .darkAqua)
+        } else {
+            appearance = systemAppearance
         }
+        contentStack?.layer?.backgroundColor = color
+        for surface in [settingsBacking, actionBacking, overviewPage, recordingOverlay?.backing].compactMap({ $0 }) {
+            surface.layer?.backgroundColor = color
+            surface.appearance = appearance
+        }
+        chromeView?.appearance = appearance
+        settingsWindow?.appearance = appearance
     }
     var includesSystemAudio: Bool {
         guard #available(macOS 14.2, *) else { return false }
@@ -225,7 +257,7 @@ final class FloatChatController: NSObject {
         guard providers.indices.contains(index), providers.count > 1 else { return }
         let provider = providers[index]
         guard !meetingRecorder.isRecording || provider.key != recordingChat?.key else { NSSound.beep(); return }
-        if index == selectedIndex, let next = providers.indices.first(where: { $0 != index }) {
+        if index == selectedIndex, let next = adjacentTab(by: 1) ?? providers.indices.first(where: { $0 != index }) {
             disabledURLs.remove(providers[next].key)
             preferences.set(Array(disabledURLs), forKey: "disabledProviders")
             selectProvider(next)
@@ -267,7 +299,10 @@ final class FloatChatController: NSObject {
     }
     @objc func showSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 520), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 548), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.titlebarAppearsTransparent = true
             window.title = AppText.t("Settings")
             window.level = .floating
             window.isReleasedWhenClosed = false
@@ -337,10 +372,38 @@ final class FloatChatController: NSObject {
             add: { [weak self] name, address in
                 self?.addWebsite(name, address: address) ?? false
             })
-        if let host = settingsWindow.contentView as? NSHostingView<ChatSettingsView> {
+        if let host = settingsHost {
             host.rootView = view
         } else {
-            settingsWindow.contentView = NSHostingView(rootView: view)
+            let host = NSHostingView(rootView: view)
+            let backing = NSView()
+            backing.wantsLayer = true
+            if #available(macOS 26, *) {
+                let glass = NSGlassEffectView()
+                glass.style = .regular
+                glass.cornerRadius = FloatChatPanel.surfaceCornerRadius
+                glass.contentView = backing
+                settingsWindow.contentView = glass
+            } else {
+                let blur = NSVisualEffectView()
+                blur.material = .windowBackground
+                blur.blendingMode = .behindWindow
+                blur.addSubview(backing)
+                backing.frame = blur.bounds
+                backing.autoresizingMask = [.width, .height]
+                settingsWindow.contentView = blur
+            }
+            backing.addSubview(host)
+            host.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                host.leadingAnchor.constraint(equalTo: backing.leadingAnchor),
+                host.trailingAnchor.constraint(equalTo: backing.trailingAnchor),
+                host.bottomAnchor.constraint(equalTo: backing.bottomAnchor),
+                host.topAnchor.constraint(equalTo: (settingsWindow.contentLayoutGuide as! NSLayoutGuide).topAnchor)
+            ])
+            settingsHost = host
+            settingsBacking = backing
+            applySurfaceAppearance()
         }
     }
     private func confirmClearWebsiteData() {
@@ -356,10 +419,14 @@ final class FloatChatController: NSObject {
             self.clearingWebsiteData = true
             self.tearDown()
             self.updateSettings()
-            WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
-                                                    modifiedSince: .distantPast) { [weak self] in
-                self?.clearingWebsiteData = false
-                self?.updateSettings()
+            Task { @MainActor in
+                let identifiers = await WKWebsiteDataStore.allDataStoreIdentifiers
+                let stores = [WKWebsiteDataStore.default()] + identifiers.map { WKWebsiteDataStore(forIdentifier: $0) }
+                for store in stores {
+                    await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+                }
+                self.clearingWebsiteData = false
+                self.updateSettings()
             }
         }
     }
@@ -415,11 +482,17 @@ final class FloatChatController: NSObject {
         if effectivePanelTranslucency > 0, Self.canClearWebBackground {
             let canvas = #"""
                 (() => {
+                    \#(webHeaderAlphaScript)
                     \#(Self.canvasStylesheet)
                     installCanvasStyle();
                 })()
                 """#
             scripts.addUserScript(WKUserScript(source: canvas, injectionTime: .atDocumentStart,
+                                               forMainFrameOnly: true, in: .defaultClient))
+            // Bind the tracker to this document even if a redirect or slow navigation
+            // delivers native appearance callbacks while the previous document is active.
+            let track = "if (!document.hidden && !globalThis.floatChatCanvas) {" + Self.pageAppearanceScript(translucent: true) + "}"
+            scripts.addUserScript(WKUserScript(source: track, injectionTime: .atDocumentEnd,
                                                forMainFrameOnly: true, in: .defaultClient))
         }
     }
@@ -551,7 +624,19 @@ final class FloatChatController: NSObject {
     var evictionTimer: Timer?
     var chatURL: URL { providers[selectedIndex].conversationURL ?? providers[selectedIndex].url }
 
+    func adjacentTab(by step: Int) -> Int? {
+        let visible = enabledTabIndices
+        guard visible.count > 1, let current = visible.firstIndex(of: selectedIndex) else { return nil }
+        return visible[(current + visible.count + step) % visible.count]
+    }
+
+    weak var overviewOverlay: NSView?
+    weak var overviewHeight: NSLayoutConstraint?
+    weak var overviewButton: NSButton?
+    weak var overviewPage: NSView?
+
     func selectProvider(_ index: Int) {
+        if overviewPage != nil { closeChatOverview(); focusSelectedPage() }
         guard providers.indices.contains(index), !disabledURLs.contains(providers[index].key), index != selectedIndex else { return }
         rememberPinnedPage()
         parkActivePage()
@@ -583,9 +668,12 @@ final class FloatChatController: NSObject {
 
     private func toolbarButton(_ symbol: String, label: String, action: Selector) -> NSButton {
         let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!, target: self, action: action)
-        button.bezelStyle = .texturedRounded
         button.isBordered = false
+        button.symbolConfiguration = .init(pointSize: 15, weight: .semibold)
+        button.contentTintColor = .labelColor
         button.controlSize = .small
+        button.heightAnchor.constraint(equalToConstant: 27).isActive = true
+        button.widthAnchor.constraint(equalToConstant: 27).isActive = true
         button.identifier = NSUserInterfaceItemIdentifier("toolbar:" + label)
         button.toolTip = AppText.t(label)
         button.setAccessibilityLabel(AppText.t(label))
@@ -597,6 +685,7 @@ final class FloatChatController: NSObject {
         if let data = try? JSONEncoder().encode(customProviders) { preferences.set(data, forKey: "customProviders") }
     }
     func refreshPicker() {
+        refreshChatOverview()
         guard let instant = providerTabs, let pinned = pinnedTabs else { return }
         for row in [instant, pinned] {
             for view in row.arrangedSubviews { row.removeArrangedSubview(view); view.removeFromSuperview() }
@@ -684,7 +773,7 @@ final class FloatChatController: NSObject {
             label = meetingRecorder.actionTitle
         }
         recordingButton?.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
-        recordingButton?.contentTintColor = isRecording || siteRecording ? .systemRed : nil
+        recordingButton?.contentTintColor = isRecording || siteRecording ? .systemRed : .labelColor
         recordingButton?.toolTip = label
         recordingButton?.setAccessibilityLabel(label)
     }
@@ -709,7 +798,7 @@ final class FloatChatController: NSObject {
                 self.reorderProviders(IndexSet(integer: from), to: from < to ? to + 1 : to)
             }
             button.isBordered = false
-            button.setAccessibilityLabel(provider.isPinned ? displayName(provider) : provider.name)
+            button.setAccessibilityLabel([provider.name, preview(for: provider)].joined(separator: " — "))
             button.imageScaling = .scaleProportionallyDown
             button.widthAnchor.constraint(equalToConstant: 32).isActive = true
             button.heightAnchor.constraint(equalToConstant: 28).isActive = true
@@ -717,7 +806,7 @@ final class FloatChatController: NSObject {
             button.setButtonType(.pushOnPushOff)
             button.state = index == selectedIndex ? .on : .off
             button.contextMenu = { [weak self] in self?.tabMenu(for: provider) }
-            button.toolTip = preview(for: provider)
+            button.toolTip = [provider.name, preview(for: provider)].joined(separator: " — ")
             row.addArrangedSubview(button)
         }
     }
@@ -737,25 +826,31 @@ final class FloatChatController: NSObject {
         updateSettings()
     }
 
-    private func editEntry(_ index: Int) {
-        guard providers.indices.contains(index), let settingsWindow else { return }
+    private func editEntry(_ index: Int, in parent: NSWindow? = nil) {
+        guard providers.indices.contains(index), let settingsWindow = parent ?? settingsWindow else { return }
         let provider = providers[index]
         let alert = NSAlert()
-        alert.messageText = AppText.t(provider.isPinned ? "Rename Pinned Chat" : "Edit Website")
+        alert.messageText = AppText.t(provider.isPinned ? "Rename Pinned Chat" : (provider.accountID == nil ? "Edit Website" : "Rename Account"))
         alert.addButton(withTitle: AppText.t("Save"))
         alert.addButton(withTitle: AppText.t("Cancel"))
         let name = NSTextField(string: displayName(provider))
         name.setAccessibilityLabel(AppText.t("Website name"))
         let address = NSTextField(string: provider.url.absoluteString)
         address.setAccessibilityLabel(AppText.t("Website address"))
-        alert.accessoryView = Self.websiteEditorFields(provider.isPinned ? [name] : [name, address])
+        alert.accessoryView = Self.websiteEditorFields(provider.sessionID != nil ? [name] : [name, address])
         alert.window.initialFirstResponder = name
         alert.beginSheetModal(for: settingsWindow) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self else { return }
             let title = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if provider.isPinned {
+            if provider.sessionID != nil {
                 guard let i = self.savedSessions.firstIndex(where: { $0.key == provider.key }) else { return }
-                self.savedSessions[i].manualTopic = title.isEmpty ? nil : String(title.prefix(100))
+                if provider.isPinned {
+                    self.savedSessions[i].manualTopic = title.isEmpty ? nil : String(title.prefix(100))
+                } else if !title.isEmpty {
+                    for index in self.savedSessions.indices where self.savedSessions[index].accountID == provider.accountID {
+                        self.savedSessions[index].name = String(title.prefix(100))
+                    }
+                }
                 self.saveSessions()
             } else {
                 guard self.saveWebsiteEdit(provider, name: title, address: address.stringValue) else {
@@ -845,6 +940,20 @@ final class FloatChatController: NSObject {
         updateSettings()
     }
 
+    func addAccount(for provider: Provider) {
+        let accountID = UUID()
+        let platform = websites.first { $0.url == provider.url }?.name ?? provider.url.host ?? provider.name
+        var number = 2
+        while providers.contains(where: { $0.name == "\(platform) · \(number)" }) { number += 1 }
+        let account = Provider(name: "\(platform) · \(number)", url: provider.url,
+                               sessionID: accountID.uuidString, accountID: accountID)
+        savedSessions.append(account)
+        saveSessions()
+        if let index = providers.firstIndex(where: { $0.key == account.key }) { selectProvider(index) }
+        refreshPicker()
+        updateSettings()
+    }
+
     private func tabMenu(for provider: Provider) -> NSMenu {
         let page = provider.key == providers[selectedIndex].key ? webView : parkedPages[provider.key]?.view
         let host = page?.url?.host ?? provider.conversationURL?.host ?? provider.url.host ?? ""
@@ -852,6 +961,14 @@ final class FloatChatController: NSObject {
         let identity = NSMenuItem(title: host, action: nil, keyEquivalent: "")
         identity.isEnabled = false
         menu.addItem(identity)
+        menu.addItem(switchChatMenuItem())
+        if provider.sessionID != nil {
+            menu.addItem(ActionMenuItem(AppText.t(provider.isPinned ? "Rename Pinned Chat" : "Rename Account")) { [weak self] in
+                guard let self, let index = self.providers.firstIndex(where: { $0.key == provider.key }) else { return }
+                self.editEntry(index, in: self.panel)
+            })
+        }
+        menu.addItem(ActionMenuItem(AppText.t("Add Another Account")) { [weak self] in self?.addAccount(for: provider) })
         if provider.isPinned {
             menu.addItem(ActionMenuItem(AppText.t("Unpin & close")) { [weak self] in
                 guard let self, let index = self.providers.firstIndex(where: { $0.key == provider.key }) else { return }
@@ -905,8 +1022,8 @@ final class FloatChatController: NSObject {
         guard let provider = providers.first(where: { $0.key == key }) else { return }
         let tabs = (providerTabs?.arrangedSubviews ?? []) + (pinnedTabs?.arrangedSubviews ?? [])
         for case let button as ChatTabButton in tabs where button.tabKey == provider.key {
-            button.toolTip = preview(for: provider)
-            button.setAccessibilityLabel(provider.isPinned ? displayName(provider) : provider.name)
+            button.toolTip = [provider.name, preview(for: provider)].joined(separator: " — ")
+            button.setAccessibilityLabel([provider.name, preview(for: provider)].joined(separator: " — "))
         }
         if key == providers[selectedIndex].key { updatePinButton() }
     }
@@ -973,7 +1090,7 @@ final class FloatChatController: NSObject {
         let oldKey = provider.key
         let oldZoom = zoom(for: provider)
         if provider.isPinned {
-            var destination = enabledTabIndices.first { !providers[$0].isPinned && providers[$0].url == provider.url }
+            var destination = enabledTabIndices.first { !providers[$0].isPinned && providers[$0].url == provider.url && providers[$0].accountID == provider.accountID }
                 ?? enabledTabIndices.first { !providers[$0].isPinned }
             if destination == nil {
                 let existing = websites.first { $0.url == provider.url || $0.key == provider.url.absoluteString }
@@ -1194,11 +1311,11 @@ final class FloatChatController: NSObject {
     /// `restoreFocus`: give focus back to the app that was frontmost before showing.
     func hide(restoreFocus: Bool) {
         guard let panel, panel.isVisible, !isHiding else { return }
+        closeChatOverview()
         isHiding = true
         defer { isHiding = false }
         rememberPinnedPage()
         keepFocusUntil = nil
-        recentDownload = nil
         // A live dictation stream belongs to WebKit. Keeping its view attached also preserves the composer.
         if let view = webView, websiteIsCapturing(view) || dictationPreview.canWatch(view) {
             hiddenMicrophonePage = view
@@ -1236,6 +1353,7 @@ final class FloatChatController: NSObject {
 
     /// Closes the panel and releases the web view (the sign-in session stays in the data store).
     func tearDown() {
+        closeChatOverview()
         pinnedDrafts.clear()
         generationIndicator.stop()
         cancelPageAppearance()
@@ -1245,7 +1363,6 @@ final class FloatChatController: NSObject {
         offline = false
         NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
         failureURL = nil
-        recentDownload = nil
         panel?.orderOut(nil)
         microphoneObservation = nil
         if let webView { releasePage(webView) }
@@ -1273,11 +1390,19 @@ final class FloatChatController: NSObject {
 
     // MARK: Building
 
-    private func makePanel() -> FloatChatPanel {
+    func makePanel() -> FloatChatPanel {
         let panel = FloatChatPanel(contentRect: NSRect(origin: .zero, size: FloatChatPanel.defaultSize))
         panel.onCancel = { [weak self] in self?.hide(restoreFocus: true) }
-        panel.onGoBack = { [weak self] in self?.webView?.goBack() }
-        panel.onGoForward = { [weak self] in self?.webView?.goForward() }
+        panel.dismissChatOverview = { [weak self] in
+            guard let self, self.overviewPage != nil else { return false }
+            self.toggleChatOverview()
+            return true
+        }
+        panel.onGoBack = { [weak self] in
+            guard let self else { return }
+            if self.overviewPage != nil { self.toggleChatOverview() } else { self.webView?.goBack() }
+        }
+        panel.onGoForward = { [weak self] in if self?.overviewPage == nil { self?.webView?.goForward() } }
         panel.onResignKey = { [weak self, weak panel] in
             guard let self else { return }
             self.lostKeyAt = .now
@@ -1337,13 +1462,34 @@ final class FloatChatController: NSObject {
         header.addSubview(close)
         let pin = toolbarButton("pin", label: "Pin Conversation", action: #selector(togglePin(_:)))
         pinButton = pin
-        let browser = toolbarButton("arrow.up.right.square", label: "Continue in Default Browser", action: #selector(openInBrowser(_:)))
-        let settings = toolbarButton("slider.horizontal.3", label: "Settings", action: #selector(showSettings))
+        let settings = toolbarButton("gearshape", label: "Settings", action: #selector(showSettings))
+        let browser = toolbarButton("arrow.up.right.square", label: "Open in Browser", action: #selector(openInBrowser(_:)))
         let record = toolbarButton("record.circle", label: "Record and Attach Audio", action: #selector(toggleRecording))
         recordingButton = record
         updateRecordingButton()
-        let controls = NSStackView(views: [pin, record, browser, settings])
-        controls.spacing = 10
+        let overview = toolbarButton("sidebar.left", label: "Chat Overview", action: #selector(toggleChatOverview))
+        overviewButton = overview
+        let actions = NSStackView(views: [overview, pin, record, settings, browser])
+        actions.detachesHiddenViews = false
+        actions.spacing = 2
+        actions.setCustomSpacing(7, after: pin)
+        let actionSurface: NSView
+        if #available(macOS 26, *) {
+            let glass = NSGlassEffectView()
+            glass.style = .regular
+            glass.cornerRadius = 16
+            actions.wantsLayer = true
+            actions.layer?.cornerRadius = 16
+            actionBacking = actions
+            // Glass supplies the foreground appearance to controls inside its content view.
+            glass.contentView = actions
+            actions.edgeInsets = NSEdgeInsets(top: 2, left: 4, bottom: 2, right: 4)
+            actionSurface = glass
+        } else {
+            actionSurface = actions
+        }
+        let controls = NSStackView(views: [destinationLabel(), actionSurface])
+        controls.spacing = 5
         controls.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(controls)
         NSLayoutConstraint.activate([
@@ -1359,7 +1505,7 @@ final class FloatChatController: NSObject {
         providerTabs = tabs
         pinnedTabs = pins
         pinnedRow = pinnedGroup
-        let stack = NSStackView(views: [header, identityRow(), statusRow()])
+        let stack = NSStackView(views: [header, statusRow()])
         stack.orientation = .vertical
         stack.spacing = 0
         stack.edgeInsets = NSEdgeInsets()
@@ -1378,26 +1524,28 @@ final class FloatChatController: NSObject {
         if #available(macOS 26, *) {
             let glass = NSGlassEffectView()
             glass.cornerRadius = FloatChatPanel.surfaceCornerRadius
+            glass.style = .regular
+            glass.contentView = stack
             backdrop = glass
         } else {
             let material = NSVisualEffectView()
             material.material = .hudWindow
             material.blendingMode = .behindWindow
             material.state = .active
+            stack.frame = material.bounds
+            stack.autoresizingMask = [.width, .height]
+            material.addSubview(stack)
             backdrop = material
         }
-        glassBackdrop = backdrop
-        applySurfaceAppearance()
-        for layer in [backdrop, stack] {
-            layer.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(layer)
-            NSLayoutConstraint.activate([
-                layer.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-                layer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-                layer.topAnchor.constraint(equalTo: root.topAnchor),
-                layer.bottomAnchor.constraint(equalTo: root.bottomAnchor)
-            ])
-        }
+        backdrop.identifier = NSUserInterfaceItemIdentifier("FloatChat.panelMaterial")
+        backdrop.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(backdrop)
+        NSLayoutConstraint.activate([
+            backdrop.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            backdrop.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            backdrop.topAnchor.constraint(equalTo: root.topAnchor),
+            backdrop.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        ])
         let overlay = RecordingOverlay(target: self, action: #selector(recordingOverlayClicked))
         root.addSubview(overlay, positioned: .above, relativeTo: stack)
         NSLayoutConstraint.activate([
@@ -1405,6 +1553,7 @@ final class FloatChatController: NSObject {
             overlay.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10)
         ])
         recordingOverlay = overlay
+        applySurfaceAppearance()
         panel.contentView = root
         let grip = ResizeGrip()
         resizeGrip = grip
@@ -1416,6 +1565,11 @@ final class FloatChatController: NSObject {
             grip.widthAnchor.constraint(equalToConstant: 18),
             grip.heightAnchor.constraint(equalToConstant: 18)
         ])
+        panel.onChatOverview = { [weak self] in self?.toggleChatOverview() }
+        panel.onCycleTab = { [weak self] step in
+            guard let self, let next = self.adjacentTab(by: step) else { return }
+            self.selectProvider(next)
+        }
         panel.onSelectProvider = { [weak self] offset in
             guard let self else { return }
             let enabled = self.enabledTabIndices
@@ -1425,7 +1579,7 @@ final class FloatChatController: NSObject {
 
         panel.zoomKeysEnabled = zoomKeysEnabled
         panel.onPageZoom = { [weak self] delta in
-            guard let self else { return }
+            guard let self, self.overviewPage == nil else { return }
             self.changeZoom(for: self.providers[self.selectedIndex], by: delta)
         }
         if centerOnOpen || !panel.setFrameUsingName(FloatChatPanel.autosaveName) {
@@ -1438,22 +1592,24 @@ final class FloatChatController: NSObject {
         return panel
     }
 
-    private weak var glassBackdrop: NSView?
+
     var failureURL: URL?
-    var recentDownload: URL?
+    weak var activeDownloadsMenu: NSMenu?
+    var downloadResults: [(url: URL, error: String?)] = []
     private weak var identityLabel: NSTextField?
     private weak var notice: NSStackView?
     private weak var noticeLabel: NSTextField?
     private weak var noticeAction: NSButton?
     private weak var noticeBrowser: NSButton?
 
-    private func identityRow() -> NSView {
+    private func destinationLabel() -> NSTextField {
         let label = NSTextField(labelWithString: "")
-        label.alignment = .center
-        label.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
+        label.identifier = NSUserInterfaceItemIdentifier("FloatChat.destinationHost")
+        label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         label.textColor = .secondaryLabelColor
         label.lineBreakMode = .byTruncatingMiddle
-        label.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        label.widthAnchor.constraint(lessThanOrEqualToConstant: 110).isActive = true
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.isHidden = true
         identityLabel = label
         return label
@@ -1462,6 +1618,7 @@ final class FloatChatController: NSObject {
     func updateWebsiteIdentity() {
         let provider = providers[selectedIndex]
         let host = webView?.url?.host
+        identityLabel?.toolTip = host
         identityLabel?.stringValue = host ?? ""
         identityLabel?.isHidden = host == nil || isProviderHost(host, provider: provider)
     }
@@ -1564,14 +1721,13 @@ final class FloatChatController: NSObject {
         else if waitingForPage { message = "Loading…" }
         else if let recordingNotice, recordingNotice.key == providers[selectedIndex].key {
             message = recordingNotice.message
-        } else if recentDownload != nil { message = "Downloaded" }
-        else { message = nil }
+        } else { message = nil }
 
         notice?.isHidden = message == nil
         noticeBrowser?.isHidden = retryURL == nil
-        noticeAction?.isHidden = retryURL == nil && (waitingForPage || offline || recentDownload == nil)
+        noticeAction?.isHidden = retryURL == nil
         noticeLabel?.stringValue = message.map(AppText.t) ?? ""
-        noticeAction?.title = AppText.t(retryURL == nil ? "Show in Finder" : "Retry")
+        noticeAction?.title = AppText.t("Retry")
     }
 
     @objc private func noticeActionClicked() {
@@ -1582,10 +1738,6 @@ final class FloatChatController: NSObject {
             stopTrackingPageLoad()
             updateStatus()
             webView?.load(pageRequest(url))
-        } else if let url = recentDownload {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-            recentDownload = nil
-            updateStatus()
         }
     }
 

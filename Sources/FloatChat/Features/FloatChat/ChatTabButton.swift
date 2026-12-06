@@ -72,7 +72,12 @@ final class ChatTabButton: NSButton, NSDraggingSource {
     override func mouseDown(with event: NSEvent) {
         let start = event.locationInWindow
         while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
-            if next.type == .leftMouseUp { performClick(nil); return }
+            if next.type == .leftMouseUp {
+                if bounds.contains(convert(next.locationInWindow, from: nil)) {
+                    sendAction(action, to: target)
+                }
+                return
+            }
             if hypot(next.locationInWindow.x - start.x, next.locationInWindow.y - start.y) > 4 {
                 let payload = NSPasteboardItem()
                 payload.setString(tabKey, forType: Self.dragType)

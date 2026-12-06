@@ -6,7 +6,8 @@ final class RecordingIndicatorContent: NSView {
     let ball: ActivityBall
     var onOpenChat: (() -> Void)?
     private var presentation: DictationPreview.Presentation?
-    private let backdrop = NSVisualEffectView()
+    private let previewContent = NSView()
+    private lazy var backdrop = floatingControlMaterial(content: previewContent, radius: 20, fallback: .hudWindow, blending: .behindWindow)
     private let label = NSTextField(wrappingLabelWithString: "")
     private let button = NSButton()
 
@@ -14,20 +15,13 @@ final class RecordingIndicatorContent: NSView {
         let frame = NSRect(x: 0, y: 0, width: size, height: size)
         ball = ActivityBall(frame: frame, recording: true)
         super.init(frame: frame)
-        backdrop.material = .hudWindow
-        backdrop.blendingMode = .behindWindow
-        backdrop.state = .active
-        backdrop.wantsLayer = true
-        backdrop.layer?.cornerCurve = .continuous
-        backdrop.layer?.cornerRadius = 20
-        backdrop.layer?.masksToBounds = true
         backdrop.isHidden = true
         addSubview(backdrop)
         label.font = .systemFont(ofSize: 13, weight: .medium)
         label.maximumNumberOfLines = 2
         label.lineBreakMode = .byTruncatingHead
         label.isHidden = true
-        addSubview(label)
+        previewContent.addSubview(label)
         button.isBordered = false
         button.isTransparent = true
         button.target = self
@@ -69,8 +63,9 @@ final class RecordingIndicatorContent: NSView {
             label.textColor = preview.isExcerpt ? .labelColor : .secondaryLabelColor
             let textBounds = NSRect(x: 0, y: 0, width: extra - 12, height: height - 4)
             let textHeight = min(textBounds.height, ceil(label.cell?.cellSize(forBounds: textBounds).height ?? height))
-            label.frame = NSRect(x: textX + (left ? 12 : 0), y: (height - textHeight) / 2,
+            let labelFrame = NSRect(x: textX + (left ? 12 : 0), y: (height - textHeight) / 2,
                                  width: textBounds.width, height: textHeight)
+            label.frame = previewContent.convert(labelFrame, from: self)
             button.frame = NSRect(x: textX, y: 0, width: extra, height: height)
         } else {
             label.stringValue = ""
