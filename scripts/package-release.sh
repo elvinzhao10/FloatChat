@@ -33,7 +33,10 @@ cat > "$WORK/disk/Start Here.txt" <<'TEXT'
 FloatChat
 
 Drag FloatChat into Applications, then open it there.
-Choose a logo to switch websites. Use the menu icon to add or arrange websites.
+Choose a chat icon to switch websites. Open Settings to add or arrange sites.
+Use Shift-Command-F to choose a chat with the arrow keys and Return.
+Drop files on the upper half of a chat to collect them. Drag the stack into
+a supported chat or Finder when you are ready.
 TEXT
 if [[ -z "${NOTARY_PROFILE:-}" ]]; then
     cat >> "$WORK/disk/Start Here.txt" <<'TEXT'

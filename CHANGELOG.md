@@ -1,5 +1,14 @@
 # FloatChat version history
 
+## 0.5.2
+
+- **Collect files across chats.** Drop files and folders on the upper half of the window. Drag the stack to Finder or a supported chat, or click to preview and remove individual items. Files with the same name show their parent folders.
+- **Switch from the keyboard.** Press **⇧⌘F**, move through Chat Overview with **↑** and **↓**, and press **Return** to switch or **Esc** to cancel. Instant chats appear before pins by default.
+- **Keep the window compact.** The panel makes room for attachments and pinned conversations, then returns to its previous size. Turn off Dynamic Window Size in Chat Overview’s **…** menu.
+- **Customize each page.** Adjust zoom in Settings, show or hide the tab strip, and reuse the latest download from Chat Overview.
+- **Open FloatChat with ⌃Space.** Enable the global shortcut in Settings. Existing custom shortcuts are preserved.
+- Refined ChatGPT header transparency and added native spring animations that respect Reduce Motion.
+
 ## 0.5.1
 
 - Open Chat Overview from the toolbar to switch between pinned conversations and instant chats. Add another account for the same provider with a separate sign-in.

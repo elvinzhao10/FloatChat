@@ -9,6 +9,7 @@ struct Shortcut: Codable, Equatable {
     /// Key label captured when recorded (for keys not in `Self.keyNames`).
     var keyLabel: String?
 
+    static let defaultToggle = Shortcut(keyCode: UInt32(kVK_Space), carbonModifiers: UInt32(controlKey))
     static let optionSpace = Shortcut(keyCode: UInt32(kVK_Space), carbonModifiers: UInt32(optionKey))
     /// Default local shortcut for resetting the FloatChat panel's size.
     static let commandO = Shortcut(keyCode: UInt32(kVK_ANSI_O), carbonModifiers: UInt32(cmdKey), keyLabel: "O")
@@ -155,7 +156,7 @@ struct Shortcut: Codable, Equatable {
     private static let maximizeDefaultsKey = "quickChat.maximizeShortcut"
 
     /// The global FloatChat toggle shortcut.
-    static func load() -> Shortcut { load(key: defaultsKey, fallback: .optionSpace) }
+    static func load() -> Shortcut { load(key: defaultsKey, fallback: .defaultToggle) }
     func save() { save(key: Self.defaultsKey) }
 
     static func loadResetSize() -> Shortcut? { loadOptional(resetSizeDefaultsKey) }

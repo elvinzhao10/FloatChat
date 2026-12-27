@@ -13,7 +13,7 @@ final class GlobalHotKey {
 
     /// A one-shot registration probe. Other apps' local shortcuts are not discoverable.
     static func availabilityIssue(_ shortcut: Shortcut) -> String? {
-        if shortcut.keyCode == UInt32(kVK_Space), [UInt32(cmdKey), UInt32(controlKey), UInt32(cmdKey | optionKey)].contains(shortcut.carbonModifiers) {
+        if shortcut.keyCode == UInt32(kVK_Space), [UInt32(cmdKey), UInt32(cmdKey | optionKey)].contains(shortcut.carbonModifiers) {
             return "Reserved by macOS. Choose another combination."
         }
         do {

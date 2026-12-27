@@ -195,6 +195,7 @@ final class FloatChatController: NSObject {
             surface.layer?.backgroundColor = color
             surface.appearance = appearance
         }
+        shelf?.appearance = appearance
         chromeView?.appearance = appearance
         settingsWindow?.appearance = appearance
     }
@@ -299,7 +300,10 @@ final class FloatChatController: NSObject {
     }
     @objc func showSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 548), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+            let window = SettingsPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 610), styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
+            window.hidesOnDeactivate = false
+            window.minSize = NSSize(width: 480, height: 420)
+            window.setFrameAutosaveName("FloatChat.Settings")
             window.isOpaque = false
             window.backgroundColor = .clear
             window.titlebarAppearsTransparent = true
@@ -313,15 +317,22 @@ final class FloatChatController: NSObject {
         if !settingsWindow.isVisible, let panel, panel.isVisible, let screen = panel.screen {
             let available = screen.visibleFrame
             let frame = panel.frame
-            let size = settingsWindow.frame.size
+            let size = NSSize(width: min(settingsWindow.frame.width, available.width),
+                              height: min(settingsWindow.frame.height, available.height))
             let right = frame.maxX + 12
             let left = frame.minX - size.width - 12
-            let x = right + size.width <= available.maxX ? right : max(available.minX, left)
+            let x: CGFloat
+            if right + size.width <= available.maxX {
+                x = right
+            } else if left >= available.minX {
+                x = left
+            } else {
+                x = max(available.minX, available.midX - size.width / 2)
+            }
             let y = max(available.minY, min(frame.maxY, available.maxY) - size.height)
-            settingsWindow.setFrameOrigin(NSPoint(x: x, y: y))
+            settingsWindow.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: size), display: false)
         }
         updateSettings()
-        NSApp.activate()
         settingsWindow.makeKeyAndOrderFront(nil)
     }
     func updateSettings() {
@@ -597,6 +608,9 @@ final class FloatChatController: NSObject {
     @objc private func dismissPanel(_ sender: Any?) { hide(restoreFocus: true) }
 
     var selectedIndex = 0
+    weak var shelf: FileShelf?
+    private(set) weak var chatTitle: NSButton?
+    private weak var tabScroll: NSScrollView?
     private var providerTabs: NSStackView?
     private var pinnedTabs: NSStackView?
     private weak var pinnedRow: NSStackView?
@@ -617,6 +631,7 @@ final class FloatChatController: NSObject {
         let view: WKWebView
         let parkedAt: Date
         let isPinned: Bool
+        var surfaceColor: NSColor? = nil
         var failureURL: URL? = nil
         var titleObservation: NSKeyValueObservation? = nil
     }
@@ -636,8 +651,12 @@ final class FloatChatController: NSObject {
     weak var overviewPage: NSView?
 
     func selectProvider(_ index: Int) {
-        if overviewPage != nil { closeChatOverview(); focusSelectedPage() }
-        guard providers.indices.contains(index), !disabledURLs.contains(providers[index].key), index != selectedIndex else { return }
+        guard providers.indices.contains(index), !disabledURLs.contains(providers[index].key) else { return }
+        if overviewPage != nil {
+            closeChatOverview()
+            if index == selectedIndex { focusSelectedPage() }
+        }
+        guard index != selectedIndex else { return }
         rememberPinnedPage()
         parkActivePage()
         failureURL = nil
@@ -684,6 +703,20 @@ final class FloatChatController: NSObject {
     private func saveCustomProviders() {
         if let data = try? JSONEncoder().encode(customProviders) { preferences.set(data, forKey: "customProviders") }
     }
+    var showsTabStrip: Bool { preferences.object(forKey: "showTabStrip") as? Bool ?? true }
+
+    func updateTabLayout() {
+        let expanded = showsTabStrip
+        tabScroll?.isHidden = !expanded
+        chatTitle?.isHidden = expanded
+        if expanded { revealSelectedTab() }
+    }
+
+    @objc func chooseShelfFiles() {
+        closeChatOverview()
+        shelf?.chooseFiles()
+    }
+
     func refreshPicker() {
         refreshChatOverview()
         guard let instant = providerTabs, let pinned = pinnedTabs else { return }
@@ -718,12 +751,29 @@ final class FloatChatController: NSObject {
             if button.state != state {
                 button.state = state
                 button.needsDisplay = true
+                if selected, button.window?.isVisible == true {
+                    button.animateReveal(from: 0.86, bounce: 0.42, duration: 0.22)
+                } else {
+                    button.layer?.removeAnimation(forKey: "floatChatReveal")
+                }
             }
         }
         updateTabPreviews()
         syncReplyIndicators()
         updateStatus()
-        let selectedKey = provider.key
+        fitChatWindow()
+        revealSelectedTab()
+    }
+
+    var dynamicSizing: Bool { preferences.object(forKey: "dynamicSizing") as? Bool ?? true }
+
+    func fitChatWindow() {
+        guard let panel, panel.isVisible else { return }
+        panel.fitChat(pinned: dynamicSizing && providers[selectedIndex].isPinned, hasFiles: dynamicSizing && shelf?.isHidden == false)
+    }
+
+    private func revealSelectedTab() {
+        let selectedKey = providers[selectedIndex].key
         DispatchQueue.main.async { [weak self] in
             guard let self, self.providers[self.selectedIndex].key == selectedKey else { return }
             for case let button as ChatTabButton in (self.providerTabs?.arrangedSubviews ?? []) + (self.pinnedTabs?.arrangedSubviews ?? [])
@@ -789,6 +839,7 @@ final class FloatChatController: NSObject {
         for index in indices {
             let provider = providers[index]
             let button = ChatTabButton(image: ProviderIcon.image(for: provider.url, size: 20), target: self, action: #selector(providerChanged(_:)))
+            button.shelf = shelf
             button.tabKey = provider.key
             button.identifier = NSUserInterfaceItemIdentifier(provider.key)
             button.pinned = provider.isPinned
@@ -954,7 +1005,7 @@ final class FloatChatController: NSObject {
         updateSettings()
     }
 
-    private func tabMenu(for provider: Provider) -> NSMenu {
+    func tabMenu(for provider: Provider) -> NSMenu {
         let page = provider.key == providers[selectedIndex].key ? webView : parkedPages[provider.key]?.view
         let host = page?.url?.host ?? provider.conversationURL?.host ?? provider.url.host ?? ""
         let menu = NSMenu()
@@ -962,6 +1013,13 @@ final class FloatChatController: NSObject {
         identity.isEnabled = false
         menu.addItem(identity)
         menu.addItem(switchChatMenuItem())
+        menu.addItem(ActionMenuItem(AppText.t("Add Files or Folders…")) { [weak self] in self?.chooseShelfFiles() })
+        if let url = page?.url ?? provider.conversationURL, Self.isHTTPSPage(url) {
+            menu.addItem(ActionMenuItem(AppText.t("Copy Page Link")) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(url.absoluteString, forType: .string)
+            })
+        }
         if provider.sessionID != nil {
             menu.addItem(ActionMenuItem(AppText.t(provider.isPinned ? "Rename Pinned Chat" : "Rename Account")) { [weak self] in
                 guard let self, let index = self.providers.firstIndex(where: { $0.key == provider.key }) else { return }
@@ -992,6 +1050,7 @@ final class FloatChatController: NSObject {
     func preview(for provider: Provider) -> String {
         if provider.isPinned { return displayName(provider) }
         let page = provider.key == providers[selectedIndex].key ? webView : parkedPages[provider.key]?.view
+        if page?.url?.host == "chatgpt.com", page?.url?.path == "/" { return AppText.t("New chat") }
         return topicOnly(page?.title, provider: provider) ?? AppText.t("New chat")
     }
 
@@ -1025,7 +1084,13 @@ final class FloatChatController: NSObject {
             button.toolTip = [provider.name, preview(for: provider)].joined(separator: " — ")
             button.setAccessibilityLabel([provider.name, preview(for: provider)].joined(separator: " — "))
         }
-        if key == providers[selectedIndex].key { updatePinButton() }
+        if key == providers[selectedIndex].key {
+            updatePinButton()
+            chatTitle?.title = "  " + displayName(provider)
+            chatTitle?.image = ProviderIcon.image(for: provider.url, size: 18)
+            chatTitle?.toolTip = [provider.name, preview(for: provider), AppText.t("Chat Overview")].joined(separator: " — ")
+            chatTitle?.setAccessibilityLabel(chatTitle?.toolTip)
+        }
     }
     func canRemember(_ url: URL, provider: Provider) -> Bool {
         Self.isConversationURL(url, provider: provider)
@@ -1138,6 +1203,7 @@ final class FloatChatController: NSObject {
 
     private func pinFeedback() {
         guard panel?.isVisible == true else { return }
+        pinButton?.animateReveal(from: 0.76, bounce: 0.38, duration: 0.24)
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
     }
 
@@ -1230,7 +1296,7 @@ final class FloatChatController: NSObject {
         guard !clearingWebsiteData else { return }
         let panel = self.panel ?? makePanel()
         clearHiddenWebsiteCapture()
-        if centerOnOpen, !panel.isVisible { center(panel, on: NSScreen.screens.first) }
+        if centerOnOpen, !panel.isVisible, !panel.isMaximized { center(panel) }
         keepPanelReachable(panel)
         attachSelectedPage()
         let front = NSWorkspace.shared.frontmostApplication
@@ -1238,8 +1304,8 @@ final class FloatChatController: NSObject {
         // Don't activate the app: activation is only a request since macOS 14, and after a
         // Space switch macOS hands focus on to another app (Finder, the full-screen app) and the
         // panel loses the keyboard. A non-activating panel takes key without it, like Spotlight.
-        panel.makeKeyAndOrderFront(nil)
-        panel.invalidateShadow()
+        panel.present()
+        fitChatWindow()
         focusSelectedPage()
         shownAt = .now
         updateRecordingOverlay()
@@ -1249,7 +1315,7 @@ final class FloatChatController: NSObject {
 
     /// A Space switch makes macOS activate an app on the new Space (Finder on the desktop, the
     /// full-screen app), which takes the keyboard from the panel; that includes a switch still
-    /// landing just after ⌥Space. If the panel had focus (or was just shown), take it back.
+    /// landing just after ⌃Space. If the panel had focus (or was just shown), take it back.
     private func observeSpaceChanges() {
         guard workspaceObservers.isEmpty else { return }
         let center = NSWorkspace.shared.notificationCenter
@@ -1338,6 +1404,12 @@ final class FloatChatController: NSObject {
     /// A single floating indicator when hidden, and small markers on background tabs when open.
     func syncReplyIndicators() {
         let keys = generationIndicator.generatingKeys
+        let symbol = keys.isEmpty ? "sidebar.left" : "bubble.left.and.text.bubble.right.fill"
+        if let overviewButton {
+            overviewButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: AppText.t("Chat Overview"))
+                ?? NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: AppText.t("Chat Overview"))
+            overviewButton.toolTip = keys.isEmpty ? AppText.t("Chat Overview") : AppText.t("Generating reply")
+        }
         let tabs = (providerTabs?.arrangedSubviews ?? []) + (pinnedTabs?.arrangedSubviews ?? [])
         for case let button as ChatTabButton in tabs { button.generating = keys.contains(button.tabKey) }
         guard let panel, !panel.isVisible, !keys.isEmpty else {
@@ -1458,6 +1530,23 @@ final class FloatChatController: NSObject {
         scroll.documentView = document
         scroll.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(scroll)
+        tabScroll = scroll
+        let title = ChatSelectorButton(title: "", target: self, action: #selector(toggleChatOverview))
+        title.actions = { [weak self] in
+            guard let self else { return nil }
+            return self.tabMenu(for: self.providers[self.selectedIndex])
+        }
+        title.isBordered = false
+        title.contentTintColor = .labelColor
+        title.imagePosition = .imageLeading
+        title.alignment = .left
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.lineBreakMode = .byTruncatingTail
+        title.translatesAutoresizingMaskIntoConstraints = false
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        header.addSubview(title)
+        chatTitle = title
+        updateTabLayout()
         let close = toolbarButton("xmark", label: "Hide Chat", action: #selector(dismissPanel(_:)))
         header.addSubview(close)
         let pin = toolbarButton("pin", label: "Pin Conversation", action: #selector(togglePin(_:)))
@@ -1499,13 +1588,24 @@ final class FloatChatController: NSObject {
             scroll.trailingAnchor.constraint(equalTo: controls.leadingAnchor, constant: -12),
             scroll.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             scroll.heightAnchor.constraint(equalToConstant: 28),
+            title.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: scroll.trailingAnchor),
+            title.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            title.heightAnchor.constraint(equalToConstant: 28),
             controls.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -12),
             controls.centerYAnchor.constraint(equalTo: header.centerYAnchor)
         ])
         providerTabs = tabs
         pinnedTabs = pins
         pinnedRow = pinnedGroup
-        let stack = NSStackView(views: [header, statusRow()])
+        let files = FileShelf()
+        shelf = files
+        files.visibilityChanged = { [weak self] in self?.fitChatWindow() }
+        header.shelf = files
+        header.registerForDraggedTypes([.fileURL])
+        header.toolTip = AppText.t("Drop files here to keep them on the shelf")
+        panel.onAddFiles = { [weak self] in self?.chooseShelfFiles() }
+        let stack = NSStackView(views: [header, files, statusRow()])
         stack.orientation = .vertical
         stack.spacing = 0
         stack.edgeInsets = NSEdgeInsets()
@@ -1565,6 +1665,7 @@ final class FloatChatController: NSObject {
             grip.widthAnchor.constraint(equalToConstant: 18),
             grip.heightAnchor.constraint(equalToConstant: 18)
         ])
+        panel.onSettings = { [weak self] in self?.showSettings() }
         panel.onChatOverview = { [weak self] in self?.toggleChatOverview() }
         panel.onCycleTab = { [weak self] step in
             guard let self, let next = self.adjacentTab(by: step) else { return }
@@ -1784,14 +1885,14 @@ final class FloatChatController: NSObject {
         if frame != panel.frame { panel.setFrame(frame, display: true) }
     }
 
-    private func center(_ panel: NSPanel, on preferredScreen: NSScreen? = nil) {
+    private func center(_ panel: NSPanel) {
         let mouse = NSEvent.mouseLocation
-        let screen = preferredScreen ?? NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
         guard let visible = screen?.visibleFrame else { return }
         let size = NSSize(width: min(panel.frame.width, visible.width),
                           height: min(panel.frame.height, visible.height))
         panel.setFrame(NSRect(x: visible.midX - size.width / 2,
-                              y: visible.minY + (visible.height - size.height) * 0.6,
+                              y: visible.midY - size.height / 2,
                               width: size.width, height: size.height), display: true)
     }
 

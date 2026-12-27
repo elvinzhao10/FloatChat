@@ -167,7 +167,7 @@ struct ChatSettingsView: View {
                 Label(AppText.t("Chats"), systemImage: "bubble.left.and.bubble.right").tag(false)
                 Label(AppText.t("General"), systemImage: "gearshape").tag(true)
             }
-            .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.top, 12)
+            .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.top, 10).padding(.bottom, 4)
             if fields.generalSelected { general } else { chats }
         }
         .toggleStyle(.switch).controlSize(.small)
@@ -186,6 +186,8 @@ struct ChatSettingsView: View {
                     }
                 }
             }.listStyle(.plain).scrollContentBackground(.hidden)
+                .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
             HStack(spacing: 12) {
                 TextField(AppText.t("Website name"), text: $fields.name).frame(width: 120)
                 TextField(AppText.t("Website address"), text: $fields.address)
@@ -195,9 +197,10 @@ struct ChatSettingsView: View {
                 } label: { Image(systemName: "plus.circle.fill").font(.title3) }
                     .buttonStyle(.plain).help(AppText.t("Add Website")).accessibilityLabel(AppText.t("Add Website"))
                     .disabled(fields.name.isEmpty || fields.address.isEmpty)
-            }.textFieldStyle(.plain).padding(.vertical, 6)
+            }.textFieldStyle(.roundedBorder).controlSize(.regular)
+                .padding(.horizontal, 4)
             if fields.invalid { Text(AppText.t("Enter a name and a unique HTTPS website address.")).font(.caption).foregroundStyle(.red) }
-        }.padding(12)
+        }.padding(.horizontal, 16).padding(.bottom, 16)
     }
 
     private func panelSetting(_ value: Bool, _ key: String) -> Binding<Bool> {
@@ -248,16 +251,23 @@ struct ChatSettingsView: View {
                         }
                         .labelsHidden()
                         .frame(width: 140)
-                        Text((fields.panelTranslucency / 40).formatted(.percent.precision(.fractionLength(0))))
-                            .monospacedDigit()
-                            .frame(minWidth: 34, alignment: .trailing)
+                        .accessibilityValue((fields.panelTranslucency / 40).formatted(.percent.precision(.fractionLength(0))))
+                        Button { setPanelTranslucency(16) } label: {
+                            Text((fields.panelTranslucency / 40).formatted(.percent.precision(.fractionLength(0))))
+                                .monospacedDigit()
+                                .frame(width: 40, alignment: .trailing)
+                        }
+                        .buttonStyle(.plain)
+                        .help(AppText.t("Reset translucency to 40%"))
+                        .accessibilityLabel(AppText.t("Reset translucency to 40%"))
+                        .accessibilityValue((fields.panelTranslucency / 40).formatted(.percent.precision(.fractionLength(0))))
                     }
                 } label: {
                     settingLabel("Translucency", help: "Reveal more of the blurred glass behind the page. Text, images and controls stay at full opacity.")
                 }
                 Picker(AppText.t("Open window at"), selection: panelSetting(centerOnOpen, "centerOnOpen")) {
                     Text(AppText.t("Last position")).tag(false)
-                    Text(AppText.t("Default position")).tag(true)
+                    Text(AppText.t("Center on pointer’s display")).tag(true)
                 }
                 toggleWithHelp("Hide when clicking outside", isOn: panelSetting(hideOnClickAway, "hideOnClickAway"),
                                help: "Hide the chat window when you click elsewhere. Settings can stay open alongside it.")

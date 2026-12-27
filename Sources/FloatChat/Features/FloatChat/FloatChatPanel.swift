@@ -1,6 +1,40 @@
 import AppKit
 import WebKit
 
+extension NSView {
+    /// Scale around a visual origin without changing AppKit's layout or hit targets.
+    func animateReveal(from scale: CGFloat, bounce: CGFloat, duration: TimeInterval,
+                       origin: CGPoint? = nil) {
+        guard let layer, !bounds.isEmpty, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let pivot = origin ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        let dx = pivot.x - bounds.minX - layer.anchorPoint.x * bounds.width
+        let dy = pivot.y - bounds.minY - layer.anchorPoint.y * bounds.height
+        var start = CATransform3DMakeScale(scale, scale, 1)
+        start.m41 = dx * (1 - scale)
+        start.m42 = dy * (1 - scale)
+        let reveal = CASpringAnimation(perceptualDuration: duration, bounce: bounce)
+        reveal.keyPath = "transform"
+        reveal.fromValue = NSValue(caTransform3D: start)
+        reveal.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        reveal.duration = reveal.settlingDuration
+        layer.add(reveal, forKey: "floatChatReveal")
+    }
+}
+
+/// Take keyboard focus alongside the chat without waiting for app activation.
+final class SettingsPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if modifiers == .command, event.charactersIgnoringModifiers == "w" {
+            performClose(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 final class FloatChatPanel: NSPanel {
     static let autosaveName = "MiniChat.Panel" // pre-rename name; keeps the saved frame
     static var surfaceCornerRadius: CGFloat {
@@ -14,7 +48,10 @@ final class FloatChatPanel: NSPanel {
     static let defaultSize = NSSize(width: 420, height: 560)
     var dismissChatOverview: (() -> Bool)?
     var onPointerDown: ((NSPoint) -> Void)?
+    var onAddFiles: (() -> Void)?
+    var onSettings: (() -> Void)?
     var onChatOverview: (() -> Void)?
+    var onOverviewArrow: ((Int) -> Void)?
     var onCycleTab: ((Int) -> Void)?
     var onSelectProvider: ((Int) -> Void)?
     var onCancel: (() -> Void)?
@@ -26,7 +63,7 @@ final class FloatChatPanel: NSPanel {
     var zoomKeysEnabled = true
     var onPageZoom: ((Double?) -> Void)?
     var remembersFrame = true {
-        didSet { setFrameAutosaveName(remembersFrame ? Self.autosaveName : "") }
+        didSet { syncFrameSaving() }
     }
 
     private func keyboardBelongs(to page: WKWebView) -> Bool {
@@ -69,6 +106,32 @@ final class FloatChatPanel: NSPanel {
     var isMaximized: Bool { restoreFrame != nil }
     /// Set while the panel changes its own frame, so only user moves/resizes end the maximize.
     private var isSettingFrame = false
+    private var baseHeight: CGFloat?
+    private var fittedHeight: CGFloat = 0
+
+    private func syncFrameSaving() {
+        setFrameAutosaveName(remembersFrame && !isMaximized && baseHeight == nil ? Self.autosaveName : "")
+    }
+
+    // Only grow a compact conversation. Changes to shelf height are temporary at any size.
+    func fitChat(pinned: Bool, hasFiles: Bool) {
+        guard !isMaximized, !isSettingFrame, !inLiveResize, let visible = screen?.visibleFrame else { return }
+        let base = baseHeight ?? frame.height
+        let extra: CGFloat = pinned && base == Self.defaultSize.height ? 112 : 0
+        let room = max(0, frame.maxY - visible.minY - base)
+        let height = base + min(room, extra + (hasFiles ? FileShelf.rowHeight : 0))
+        guard height != frame.height else { return }
+        if baseHeight == nil {
+            baseHeight = base
+            syncFrameSaving()
+        }
+        fittedHeight = height
+        setOwnFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height))
+        if height == base {
+            baseHeight = nil
+            syncFrameSaving()
+        }
+    }
 
     init(contentRect: NSRect) {
         super.init(contentRect: contentRect,
@@ -87,6 +150,8 @@ final class FloatChatPanel: NSPanel {
         }
         configureZoomButton()
         isFloatingPanel = true
+        // The panel supplies its own short reveal. Dismiss immediately on repeated toggles.
+        animationBehavior = .none
         level = .floating
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
@@ -99,6 +164,16 @@ final class FloatChatPanel: NSPanel {
             NotificationCenter.default.addObserver(self, selector: #selector(frameDidChange),
                                                    name: name, object: self)
         }
+    }
+
+    func present() {
+        let opening = !isVisible
+        makeKeyAndOrderFront(nil)
+        guard opening, !isMaximized, let root = contentView else { return }
+        root.layoutSubtreeIfNeeded()
+        let scale = 1 - min(0.045, 28 / max(1, root.bounds.height))
+        root.animateReveal(from: scale, bounce: 0.20, duration: 0.25,
+                           origin: CGPoint(x: root.bounds.midX, y: root.bounds.height * 0.68))
     }
 
     override var canBecomeKey: Bool { true }
@@ -207,28 +282,37 @@ final class FloatChatPanel: NSPanel {
             frame.origin.x = min(max(frame.minX, visible.minX), visible.maxX - frame.width)
             frame.origin.y = min(max(frame.minY, visible.minY), visible.maxY - frame.height)
         }
+        baseHeight = nil
         setOwnFrame(frame)
         if isMaximized { endMaximize() }
+        else { syncFrameSaving() }
+        if remembersFrame { saveFrame(usingName: Self.autosaveName) }
     }
 
     /// Animated frame change that doesn't count as the user moving or resizing the panel.
     private func setOwnFrame(_ frame: NSRect) {
         isSettingFrame = true
         defer { isSettingFrame = false }
-        setFrame(frame, display: true, animate: true)
+        setFrame(frame, display: true, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
     /// Leaves the maximized state as is (frame-wise) and resumes autosaving the current frame.
     private func endMaximize() {
         restoreFrame = nil
-        setFrameAutosaveName(remembersFrame ? Self.autosaveName : "")
-        saveFrame(usingName: Self.autosaveName)
+        syncFrameSaving()
+        if remembersFrame && baseHeight == nil { saveFrame(usingName: Self.autosaveName) }
         updateZoomTooltip()
     }
 
     /// The user moved or resized the maximized panel: that frame becomes their own.
     @objc private func frameDidChange() {
-        if isMaximized, !isSettingFrame { endMaximize() }
+        guard !isSettingFrame else { return }
+        if baseHeight != nil, !isMaximized, frame.height == fittedHeight { return }
+        if baseHeight != nil {
+            baseHeight = nil
+            syncFrameSaving()
+        }
+        if isMaximized { endMaximize() }
     }
 
     /// Runs the Reset Window Size or Maximize action if `event` is its shortcut. Key repeats
@@ -262,6 +346,11 @@ final class FloatChatPanel: NSPanel {
             if (firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
                handleLocalShortcut(event) { return }
             let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if modifiers.isEmpty, event.keyCode == 125 || event.keyCode == 126,
+               (firstResponder as? NSTextInputClient)?.hasMarkedText() != true, let onOverviewArrow {
+                onOverviewArrow(event.keyCode == 125 ? 1 : -1)
+                return
+            }
             if event.keyCode == 48, modifiers == .control || modifiers == [.control, .shift],
                (firstResponder as? NSTextInputClient)?.hasMarkedText() != true, let onCycleTab {
                 onCycleTab(modifiers.contains(.shift) ? -1 : 1)
@@ -295,6 +384,10 @@ final class FloatChatPanel: NSPanel {
             default: break
             }
         }
+        if modifiers == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "s", let onAddFiles {
+            onAddFiles()
+            return true
+        }
         if modifiers == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "f", let onChatOverview {
             onChatOverview()
             return true
@@ -304,6 +397,7 @@ final class FloatChatPanel: NSPanel {
                 onSelectProvider?(number - 1); return true
             }
             switch event.charactersIgnoringModifiers {
+            case "," where onSettings != nil: onSettings?(); return true
             case "w", "m": onCancel?(); return true
             case "[": onGoBack?(); return true
             case "]": onGoForward?(); return true
@@ -316,6 +410,24 @@ final class FloatChatPanel: NSPanel {
 
 /// Header strip that drags the window; a double-click on it acts like one on the title bar.
 final class DraggableView: NSView {
+    weak var shelf: FileShelf?
+    private var showingDrop = false { didSet { needsDisplay = true } }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        showingDrop = !FileShelf.read(sender.draggingPasteboard).isEmpty
+        return showingDrop ? .copy : []
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) { showingDrop = false }
+    override func draggingEnded(_ sender: NSDraggingInfo) { showingDrop = false }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        showingDrop = false
+        return shelf?.stage(FileShelf.read(sender.draggingPasteboard)) ?? false
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        guard showingDrop else { return }
+        NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 2), xRadius: 14, yRadius: 14).fill()
+    }
     override var mouseDownCanMoveWindow: Bool { true }
 
     override func mouseDown(with event: NSEvent) {

@@ -1,13 +1,19 @@
 import AppKit
 import QuartzCore
 
+final class ChatSelectorButton: NSButton {
+    var actions: (() -> NSMenu?)?
+    override func menu(for event: NSEvent) -> NSMenu? { actions?() }
+}
+
 /// Flat native control with a selection underline and local drag reordering.
-final class ChatTabButton: NSButton, NSDraggingSource {
+final class ChatTabButton: NSButton, NSDraggingSource, NSSpringLoadingDestination {
     private static let pinBadge = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(paletteColors: [.secondaryLabelColor]))
     private static let dragType = NSPasteboard.PasteboardType("dev.quickchat.omni.chat-tab")
     private var hoverTracking: NSTrackingArea?
     private var hovered = false
+    private var pressed = false { didSet { needsDisplay = true } }
     private var dragging = false
     private var insertionDirection: CGFloat = 0
     var contextMenu: (() -> NSMenu?)?
@@ -21,13 +27,14 @@ final class ChatTabButton: NSButton, NSDraggingSource {
             needsDisplay = true
         }
     }
+    weak var shelf: FileShelf?
     var onReorder: ((String, String) -> Void)?
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        registerForDraggedTypes([Self.dragType])
+        registerForDraggedTypes([Self.dragType, .fileURL])
     }
-    required init?(coder: NSCoder) { super.init(coder: coder); registerForDraggedTypes([Self.dragType]) }
+    required init?(coder: NSCoder) { super.init(coder: coder); registerForDraggedTypes([Self.dragType, .fileURL]) }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverTracking { removeTrackingArea(hoverTracking) }
@@ -41,20 +48,11 @@ final class ChatTabButton: NSButton, NSDraggingSource {
     override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
 
     override func draw(_ dirtyRect: NSRect) {
-        if hovered && !dragging {
-            NSColor.labelColor.withAlphaComponent(0.07).setFill()
+        if (hovered || pressed) && !dragging {
+            NSColor.labelColor.withAlphaComponent(pressed ? 0.12 : 0.07).setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 7, yRadius: 7).fill()
-            NSGraphicsContext.saveGraphicsState()
-            let transform = NSAffineTransform()
-            transform.translateX(by: bounds.midX, yBy: bounds.midY)
-            transform.scale(by: 1.05)
-            transform.translateX(by: -bounds.midX, yBy: -bounds.midY)
-            transform.concat()
-            super.draw(dirtyRect)
-            NSGraphicsContext.restoreGraphicsState()
-        } else {
-            super.draw(dirtyRect)
         }
+        super.draw(dirtyRect)
         if state == .on {
             NSColor.controlAccentColor.setFill()
             NSBezierPath(roundedRect: NSRect(x: 9, y: 1, width: bounds.width - 18, height: 2), xRadius: 1, yRadius: 1).fill()
@@ -70,6 +68,8 @@ final class ChatTabButton: NSButton, NSDraggingSource {
         }
     }
     override func mouseDown(with event: NSEvent) {
+        pressed = true
+        defer { pressed = false }
         let start = event.locationInWindow
         while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             if next.type == .leftMouseUp {
@@ -95,6 +95,7 @@ final class ChatTabButton: NSButton, NSDraggingSource {
                     return true
                 }
                 item.setDraggingFrame(bounds.offsetBy(dx: 0, dy: 2), contents: preview)
+                pressed = false
                 dragging = true
                 alphaValue = 0.3
                 beginDraggingSession(with: [item], event: next, source: self)
@@ -110,7 +111,24 @@ final class ChatTabButton: NSButton, NSDraggingSource {
         needsDisplay = true
     }
 
+    func springLoadingActivated(_ activated: Bool, draggingInfo: NSDraggingInfo) {
+        if activated, state != .on { sendAction(action, to: target) }
+    }
+
+    func springLoadingHighlightChanged(_ draggingInfo: NSDraggingInfo) {
+        hovered = draggingInfo.springLoadingHighlight != .none
+        needsDisplay = true
+    }
+
+    func springLoadingEntered(_ draggingInfo: NSDraggingInfo) -> NSSpringLoadingOptions {
+        guard state != .on, draggingInfo.draggingPasteboard.availableType(from: [.fileURL]) != nil else { return [] }
+        return .enabled
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingPasteboard.availableType(from: [.fileURL]) != nil {
+            return shelf?.draggingEntered(sender) ?? []
+        }
         guard let source = sender.draggingSource as? ChatTabButton, source !== self,
               source.pinned == pinned, source.superview === superview else { return [] }
         insertionDirection = source.frame.minX < frame.minX ? -1 : 1
@@ -118,7 +136,11 @@ final class ChatTabButton: NSButton, NSDraggingSource {
         return .move
     }
 
-    override func draggingExited(_ sender: NSDraggingInfo?) { previewInsertion(0) }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if sender?.draggingSource is ChatTabButton { previewInsertion(0) }
+        hovered = false
+        needsDisplay = true
+    }
 
     private func previewInsertion(_ direction: CGFloat) {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
@@ -135,6 +157,9 @@ final class ChatTabButton: NSButton, NSDraggingSource {
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if sender.draggingPasteboard.availableType(from: [.fileURL]) != nil {
+            return shelf?.performDragOperation(sender) ?? false
+        }
         guard let source = sender.draggingSource as? ChatTabButton, source !== self,
               source.pinned == pinned, source.superview === superview else { return false }
         previewInsertion(0)

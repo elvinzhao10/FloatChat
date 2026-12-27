@@ -206,6 +206,7 @@ extension FloatChatController {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 300, height: 150),
                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = view
+        panel.center()
         panel.makeKeyAndOrderFront(nil)
         defer { panel.orderOut(nil) }
         view.loadHTMLString("<button style='position:fixed;inset:0'>Local website microphone fixture</button>", baseURL: URL(string: "https://chatgpt.com/c/fixture"))
@@ -257,10 +258,16 @@ extension FloatChatController {
                     result = false
                 }
             }
-        RunLoop.current.run(until: Date.now.addingTimeInterval(0.20))
+        var ready = false
+        view.evaluateJavaScript("globalThis.fixturePhase === 'Waiting for click'") { value, _ in
+            ready = value as? Bool == true
+        }
+        let readyDeadline = Date.now.addingTimeInterval(3)
+        while !ready && Date.now < readyDeadline { RunLoop.current.run(until: Date.now.addingTimeInterval(0.04)) }
+        guard ready else { print("Audio fixture listener was not ready"); return false }
         let point = NSPoint(x: 150, y: 60)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                   windowNumber: panel.windowNumber, context: nil, eventNumber: 0,
                                                   clickCount: 1, pressure: 1) else { return false }
             panel.sendEvent(event)
@@ -351,7 +358,8 @@ extension FloatChatController {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         controller.configureScripts(config.userContentController)
-        let original = WKWebView(frame: .zero, configuration: config)
+        let original = ShelfWebView(frame: .zero, configuration: config)
+        original.shelf = controller.shelf
         let alternate = WKWebView(frame: .zero, configuration: config)
         defaults.set(true, forKey: "glassEnabled")
         controller.applySurfaceAppearance()
@@ -829,12 +837,25 @@ extension FloatChatController {
                 button{pointer-events:auto}.tabs{text-align:center}</style>
                 <header class="row shell-header-controls"><button aria-label="Open sidebar">Sidebar</button></header>
                 <div class="row tabs"><button>Chat</button><button>Work</button></div>
+                <form><textarea id="prompt-textarea"></textarea></form>
                 """, baseURL: URL(string:"https://chatgpt.com/"))
             controller.setPanelTranslucency(32)
             guard waitForValue("true", in: original, script: """
                 String(document.querySelector('header')?.hasAttribute('data-floatchat-frost') &&
                     !document.querySelector('.tabs').hasAttribute('data-floatchat-bar'))
                 """) else { return false }
+            let headerPaint = """
+                (() => {
+                    const paint = getComputedStyle(document.querySelector('header'), '::before');
+                    if (paint.content === 'none') return 'clear';
+                    return paint.maskImage.includes('linear-gradient') && paint.backdropFilter.includes('blur') ? 'frost' : 'other';
+                })()
+                """
+            guard waitForValue("clear", in: original, script: headerPaint),
+                  evaluate("document.body.append(document.createElement('article')); 'ok'", in: original) == "ok",
+                  waitForValue("frost", in: original, script: headerPaint),
+                  evaluate("document.querySelector('article').remove(); 'ok'", in: original) == "ok",
+                  waitForValue("clear", in: original, script: headerPaint) else { return false }
             guard evaluate("document.querySelector('header').style.backdropFilter='blur(8px)'; 'ok'", in: original) == "ok",
                   waitForValue("true", in: original, script: """
                     String(!document.querySelector('header').hasAttribute('data-floatchat-frost')
@@ -980,6 +1001,56 @@ extension FloatChatController {
                 print("Live CSS \(provider.name): \(cssStatus)")
                 print("Live page \(provider.name): \(state), opacity \(original.alphaValue), loading \(original.isLoading)")
                 if rendered && !backgroundVisible { print("No mixed foreground/glass snapshot for \(provider.name)"); return false }
+                if let dir = ProcessInfo.processInfo.environment["FLOATCHAT_DOC_IMAGES"], provider.url.host == "chatgpt.com" {
+                    func capture(_ name: String) -> Bool {
+                        panel.makeKeyAndOrderFront(nil)
+                        RunLoop.current.run(until: Date.now.addingTimeInterval(0.35))
+                        // Occluded test windows can lose WebKit's backing tiles between captures.
+                        if original.window === panel {
+                            var painted = false
+                            original.takeSnapshot(with: nil) { _, _ in painted = true }
+                            let deadline = Date.now.addingTimeInterval(3)
+                            while !painted && Date.now < deadline {
+                                RunLoop.current.run(until: Date.now.addingTimeInterval(0.02))
+                            }
+                        }
+                        let capture = Process()
+                        capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                        capture.arguments = ["-x", "-o", "-l", String(panel.windowNumber), dir + "/" + name + ".png"]
+                        do { try capture.run(); capture.waitUntilExit() } catch { print("Screenshot failed: \(error)"); return false }
+                        return capture.terminationStatus == 0
+                    }
+                    controller.setPanelTranslucency(12)
+                    _ = evaluate("document.activeElement?.blur(); 'ok'", in: original)
+                    panel.setContentSize(NSSize(width: 480, height: 640))
+                    panel.center()
+                    var pin = provider
+                    pin.pinned = true
+                    pin.manualTopic = "Project notes"
+                    pin.sessionID = "example-pin"
+                    controller.savedSessions.append(pin)
+                    defaults.set(false, forKey: "pinnedFirst")
+                    controller.refreshPicker()
+                    guard capture("panel") else { return false }
+                    original.showShelfHint(true)
+                    guard capture("drop") else { return false }
+                    original.showShelfHint(false)
+                    let notes = downloadDirectory.appendingPathComponent("Project notes.txt")
+                    let brief = downloadDirectory.appendingPathComponent("Brief.md")
+                    try? Data("Project notes".utf8).write(to: notes)
+                    try? Data("Brief".utf8).write(to: brief)
+                    let folder = downloadDirectory.appendingPathComponent("References", isDirectory: true)
+                    do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
+                    catch { return false }
+                    controller.shelf?.stage([folder, notes, brief])
+                    guard capture("shelf") else { return false }
+                    controller.shelf?.clear()
+                    controller.toggleChatOverview()
+                    guard capture("overview") else { return false }
+                    controller.closeChatOverview()
+                    controller.savedSessions.removeLast()
+                    controller.refreshPicker()
+                }
                 original.stopLoading()
                 controller.setPanelTranslucency(0)
             }
@@ -994,6 +1065,9 @@ extension FloatChatController {
         samplePin.pinned = true
         samplePin.manualTopic = "Pinned conversation"
         controller.savedSessions.append(samplePin)
+        guard !controller.pinnedFirst, let leading = controller.enabledTabIndices.first,
+              !controller.providers[leading].isPinned else { print("Instant chats should lead"); return false }
+        defaults.set(true, forKey: "pinnedFirst")
         overviewButton.performClick(nil)
         panel.contentView?.layoutSubtreeIfNeeded()
         guard overviewButton.image != nil, !overviewButton.isBordered, overviewButton.contentTintColor == .controlAccentColor,
@@ -1003,18 +1077,45 @@ extension FloatChatController {
               rows.arrangedSubviews.compactMap({ ($0 as? NSImageView)?.toolTip }) == [AppText.t("Pinned Conversations"), AppText.t("Instant Chats")],
               rows.arrangedSubviews.compactMap({ $0 as? NSButton }).count == controller.enabledTabIndices.count,
               let overviewRow = rows.arrangedSubviews.first(where: { $0.identifier?.rawValue == secondKey }) as? NSButton else { return false }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            guard controller.overviewOverlay?.layer?.animation(forKey: "floatChatReveal") is CASpringAnimation else {
+                print("Overview reveal missing")
+                return false
+            }
+        }
         if let file = ProcessInfo.processInfo.environment["FLOATCHAT_OVERVIEW_SNAPSHOT"],
            let root = panel.contentView, let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
             root.cacheDisplay(in: root.bounds, to: bitmap)
             try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath:file))
         }
+        func pressOverviewKey(_ code: UInt16) {
+            let arrow = code == 125 || code == 126
+            let text = arrow ? (code == 125 ? "\u{f701}" : "\u{f700}") : "\r"
+            if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: arrow ? [.numericPad, .function] : [],
+                                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                                            context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code) {
+                panel.sendEvent(event)
+            }
+        }
+        print("Checking keyboard selection without loading intermediate chats")
+        panel.makeFirstResponder(nil)
+        pressOverviewKey(125)
+        guard panel.firstResponder === overviewRow, controller.webView === original else { print("Overview arrow failed"); return false }
+        pressOverviewKey(126)
+        guard (panel.firstResponder as? NSButton)?.identifier?.rawValue == firstKey else { print("Overview up failed"); return false }
+        pressOverviewKey(125)
+        pressOverviewKey(36)
+        guard controller.overviewPage == nil, panel.onOverviewArrow == nil, controller.webView === alternate else { return false }
+        controller.selectProvider(first)
+        overviewButton.performClick(nil)
         // A click outside the popover should reach WebKit on the same press.
         guard evaluate("document.addEventListener('click', () => window.overviewClick = true, {once:true}); 'ready'", in: original) == "ready" else { return false }
         let outside = original.convert(NSPoint(x: 20, y: original.bounds.midY), to: nil)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            guard let event = NSEvent.mouseEvent(with: type, location: outside, modifierFlags: [], timestamp: 0,
+            guard let event = NSEvent.mouseEvent(with: type, location: outside, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return false }
             panel.sendEvent(event)
+            RunLoop.current.run(until: Date.now.addingTimeInterval(0.05))
         }
         guard controller.overviewPage == nil, waitForValue("true", in: original, script: "String(window.overviewClick)") else { return false }
         overviewButton.performClick(nil)
@@ -1025,6 +1126,7 @@ extension FloatChatController {
               let selection = reopened.arrangedSubviews.first(where: { $0.identifier == overviewRow.identifier }) as? NSButton else { return false }
         selection.performClick(nil)
         guard controller.overviewPage == nil, controller.webView === alternate else { return false }
+        defaults.set(false, forKey: "pinnedFirst")
         controller.savedSessions.removeAll { $0.key == samplePin.key }
         controller.selectProvider(first)
         let actions = (overviewButton.superview as? NSStackView)?.arrangedSubviews.compactMap { $0 as? NSButton } ?? []
@@ -1044,6 +1146,85 @@ extension FloatChatController {
               let menu = controller.quickMenuItems().first(where: { $0.title == AppText.t("Downloads") })?.submenu,
               menu.items.first?.title == saved.url.lastPathComponent,
               menu.items.last?.title == AppText.t("Open Downloads Folder") else { return false }
+        print("Checking quick switching, upper drop target, and temporary sizing")
+        let top = original.convert(NSPoint(x: original.frame.midX, y: original.frame.height * 0.75), from: nil)
+        let bottom = original.convert(NSPoint(x: original.frame.midX, y: original.frame.height * 0.25), from: nil)
+        guard controller.showsTabStrip, controller.chatTitle?.isHidden == true,
+              original.targetsShelf(top), !original.targetsShelf(bottom) else {
+            print("Drop zones failed", original.bounds, top, bottom)
+            return false
+        }
+        panel.remembersFrame = false
+        panel.resetSize()
+        panel.center()
+        let compact = panel.frame
+        panel.fitChat(pinned: true, hasFiles: false)
+        guard panel.frame.height > compact.height, panel.frame.maxY == compact.maxY else {
+            print("Pin fit failed", compact, panel.frame)
+            return false
+        }
+        panel.fitChat(pinned: false, hasFiles: false)
+        guard panel.frame == compact else { print("Restore failed", compact, panel.frame); return false }
+        panel.fitChat(pinned: true, hasFiles: true)
+        panel.setContentSize(NSSize(width: compact.width, height: 510))
+        panel.fitChat(pinned: false, hasFiles: false)
+        guard panel.frame.height == 510 else { print("Manual height was lost"); return false }
+        panel.setFrame(compact, display: true)
+        print("Checking shelf staging, deduplication, and removal")
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.writeObjects([saved.url as NSURL])
+        guard let shelf = controller.shelf, shelf.stage(FileShelf.read(board)), shelf.stage([saved.url]),
+              shelf.files == [saved.url], !shelf.isHidden, shelf.bounds.width > 200,
+              panel.frame.height == compact.height + FileShelf.rowHeight, shelf.bounds.height >= 28 else { print("Shelf layout failed", controller.shelf?.frame as Any); return false }
+        controller.selectProvider(1)
+        guard shelf.files == [saved.url], controller.webView === alternate else { return false }
+        controller.selectProvider(first)
+        guard controller.webView === original, shelf.files == [saved.url] else { return false }
+        defaults.set(true, forKey: "showTabStrip")
+        controller.updateTabLayout()
+        guard header.subviews.compactMap({ $0 as? ChatTabScrollView }).first?.isHidden == false else { return false }
+        defaults.set(false, forKey: "showTabStrip")
+        controller.updateTabLayout()
+        guard header.subviews.compactMap({ $0 as? ChatSelectorButton }).first?.isHidden == false else { return false }
+        let batch = (1...8).map { downloadDirectory.appendingPathComponent("Project supporting document \($0).txt") }
+        for url in batch { guard FileManager.default.createFile(atPath: url.path, contents: Data()) else { return false } }
+        guard shelf.stage(batch), shelf.files.count == 9, shelf.bundle.urls == shelf.files,
+              shelf.bundle.bounds.width >= 60, shelf.bundle.bounds.width <= 210,
+              shelf.bundle.dragItems(at: .zero).count == 9 else { print("Shelf bundle failed", shelf.bundle.frame); return false }
+        let dragBoard = NSPasteboard.withUniqueName()
+        defer { dragBoard.releaseGlobally() }
+        let payload = shelf.bundle.dragItems(at: .zero).compactMap { $0.item as? NSPasteboardWriting }
+        guard dragBoard.writeObjects(payload), FileShelf.read(dragBoard) == shelf.files else {
+            print("Bundle drag lost files")
+            return false
+        }
+        shelf.openBundle()
+        guard shelf.rows.arrangedSubviews.count == 9,
+              let last = shelf.rows.arrangedSubviews.last as? NSStackView,
+              let file = last.arrangedSubviews.first as? ShelfFileButton,
+              file.urls == [batch[7]], file.dragItems(at: .zero).count == 1,
+              let remove = last.arrangedSubviews.last as? NSButton else { print("Shelf contents failed"); return false }
+        remove.performClick(nil)
+        guard shelf.rows.arrangedSubviews.count == 8, shelf.files.last == batch[6], FileManager.default.fileExists(atPath: batch[7].path) else { return false }
+        shelf.clear()
+        guard panel.frame == compact, shelf.isHidden, FileManager.default.fileExists(atPath: saved.url.path) else { return false }
+        print("Checking folder drops, mixed stacks, and native Finder drag payloads")
+        let folder = downloadDirectory.appendingPathComponent("Project files", isDirectory: true)
+        let nested = folder.appendingPathComponent("Keep.txt")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try Data("keep".utf8).write(to: nested)
+        } catch { return false }
+        board.clearContents()
+        guard board.writeObjects([folder as NSURL]), shelf.stage(FileShelf.read(board)),
+              shelf.files == [folder], shelf.bundle.urls == [folder], !shelf.isHidden,
+              shelf.stage([folder, saved.url]), shelf.files == [folder, saved.url] else { return false }
+        dragBoard.clearContents()
+        let mixed = shelf.bundle.dragItems(at: .zero).compactMap { $0.item as? NSPasteboardWriting }
+        guard dragBoard.writeObjects(mixed), FileShelf.read(dragBoard) == [folder, saved.url] else { return false }
+        shelf.clear()
+        guard shelf.isHidden, (try? Data(contentsOf: nested)) == Data("keep".utf8) else { return false }
         print("Checking native website editor field layout")
         let editor = NSAlert()
         editor.messageText = "Edit Website"

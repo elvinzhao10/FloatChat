@@ -94,6 +94,11 @@ extension FloatChatController {
                 rules += edges.join(', ') + ' { background: none !important; backdrop-filter: none !important; box-shadow: none !important; }';
             }
             // Blur fine detail behind the toolbar, with an opaque fallback for older renderers.
+            // Use the site's canvas tint only when it provides a clear contrast with the toolbar ink.
+            const [red, green, blue] = drawerTint.split(',').map(Number);
+            const luminance = red * .2126 + green * .7152 + blue * .0722;
+            const darkTint = luminance < 85 ? drawerTint : '30,30,30';
+            const lightTint = luminance > 190 ? drawerTint : '250,250,250';
             const bar = ':is(#floatchat-canvas, [data-floatchat-bar])';
             rules += bar + '[data-floatchat-bar="dark"] { background: rgb(38,38,38) !important; }'
                 + bar + '[data-floatchat-bar="light"] { background: rgb(250,250,250) !important; }';
@@ -104,8 +109,20 @@ extension FloatChatController {
                 + bar + '[data-floatchat-frost]::before { content:""; position:absolute; inset:0;'
                 + 'z-index:-1; pointer-events:none; border-radius:inherit;'
                 + 'backdrop-filter:blur(16px) saturate(85%); -webkit-backdrop-filter:blur(16px) saturate(85%); }'
-                + bar + '[data-floatchat-frost="dark"]::before { background:rgba(30,30,30,var(--floatchat-header-alpha)); }'
-                + bar + '[data-floatchat-frost="light"]::before { background:rgba(250,250,250,var(--floatchat-header-alpha)); }}';
+                + bar + '[data-floatchat-frost="dark"]::before { background:rgba(' + darkTint + ',var(--floatchat-header-alpha)); }'
+                + bar + '[data-floatchat-frost="light"]::before { background:rgba(' + lightTint + ',var(--floatchat-header-alpha)); }}';
+            if (host === 'chatgpt.com' || host === 'www.chatgpt.com') {
+                // Empty chats need no second sheet of tint above the native glass.
+                // CSS follows the first turn immediately, even on in-page navigation.
+                const header = 'header' + bar + '[data-floatchat-bar]';
+                const empty = 'body:has(#prompt-textarea, [data-composer-body], form textarea, form [contenteditable="true"])'
+                    + ':not(:has(article, [data-message-author-role], [data-testid^="conversation-turn-"])) ';
+                const home = empty + header;
+                rules += home + ' { background:transparent !important; }'
+                    + home + '[data-floatchat-frost]::before { content:none !important; }'
+                    + empty + 'header.shell-header-controls .bg-surface:has(> div > button[aria-label*="sidebar" i]) { background-color:transparent !important; }'
+                    + header + '[data-floatchat-frost]::before { mask-image:linear-gradient(to bottom,black 0%,black 78%,transparent 100%); }';
+            }
             let sheet = document.getElementById(canvasStyleID);
             if (!sheet) {
                 sheet = document.createElement('style');

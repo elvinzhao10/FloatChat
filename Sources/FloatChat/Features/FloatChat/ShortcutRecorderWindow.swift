@@ -12,7 +12,7 @@ final class ShortcutRecorderWindow: NSObject, NSWindowDelegate {
     private let maximizeRecorder = RecorderField()
     private let availability = NSTextField(wrappingLabelWithString: "")
     private let suggestionRow = NSStackView()
-    private let suggestions = [Shortcut.optionSpace,
+    private let suggestions = [Shortcut.defaultToggle,
         Shortcut(keyCode: UInt32(kVK_Space), carbonModifiers: UInt32(controlKey | optionKey)),
         Shortcut(keyCode: UInt32(kVK_Space), carbonModifiers: UInt32(optionKey | shiftKey))]
     private let hint = NSTextField(wrappingLabelWithString: "")
@@ -83,7 +83,7 @@ final class ShortcutRecorderWindow: NSObject, NSWindowDelegate {
     /// taking one would break it in the panel, or everywhere for the global shortcut. Matched
     /// by key character, as menu key equivalents are, so they hold on any keyboard layout.
     private static let reserved: [(key: String, modifiers: Int, name: String)] = [
-        ("X", cmdKey, "Cut"), ("C", cmdKey, "Copy"), ("V", cmdKey, "Paste"),
+        ("S", cmdKey | shiftKey, "Add Files"), (",", cmdKey, "Settings"), ("X", cmdKey, "Cut"), ("C", cmdKey, "Copy"), ("V", cmdKey, "Paste"),
         ("V", cmdKey | optionKey | shiftKey, "Paste and Match Style"), ("A", cmdKey, "Select All"),
         ("Z", cmdKey, "Undo"), ("Z", cmdKey | shiftKey, "Redo"), ("W", cmdKey, "Close"), ("Q", cmdKey, "Quit"),
         ("[", cmdKey, "Back"), ("]", cmdKey, "Forward"),
@@ -125,7 +125,7 @@ final class ShortcutRecorderWindow: NSObject, NSWindowDelegate {
             field.setAccessibilityHelp(AppText.t("Click, then press a key combination to record a shortcut."))
         }
         let label = Self.sectionLabel("FloatChat", detail: "Opens FloatChat from any app.")
-        let reset = NSButton(title: AppText.t("Reset to") + " ⌥Space", target: self, action: #selector(resetToDefault))
+        let reset = NSButton(title: AppText.t("Reset to") + " " + Shortcut.defaultToggle.displayString, target: self, action: #selector(resetToDefault))
         let row = NSStackView(views: [recorder, reset])
         let resetSizeLabel = Self.sectionLabel("Reset Window Size",
                                                detail: "Works only while FloatChat is focused.")
@@ -173,7 +173,7 @@ final class ShortcutRecorderWindow: NSObject, NSWindowDelegate {
     }
 
     private func updateAvailability() {
-        let issue = GlobalHotKey.availabilityIssue(recorder.shortcut ?? .optionSpace).map(AppText.t)
+        let issue = GlobalHotKey.availabilityIssue(recorder.shortcut ?? .defaultToggle).map(AppText.t)
         availability.stringValue = issue ?? AppText.t("Available to register. macOS cannot reveal every app's shortcuts.")
         availability.textColor = issue == nil ? .secondaryLabelColor : .systemOrange
         for view in suggestionRow.arrangedSubviews { suggestionRow.removeArrangedSubview(view); view.removeFromSuperview() }
@@ -225,10 +225,10 @@ final class ShortcutRecorderWindow: NSObject, NSWindowDelegate {
     }
 
     @objc private func resetToDefault() {
-        if let reason = recorder.validate?(.optionSpace) { return showRejection(reason) }
+        if let reason = recorder.validate?(.defaultToggle) { return showRejection(reason) }
         showRules()
-        recorder.shortcut = .optionSpace
-        onChange?(.optionSpace)
+        recorder.shortcut = .defaultToggle
+        onChange?(.defaultToggle)
         updateAvailability()
     }
 
@@ -255,7 +255,7 @@ final class ShortcutRecorderWindow: NSObject, NSWindowDelegate {
 
 /// Focusable field that captures the next shortcut-worthy key press.
 private final class RecorderField: NSView {
-    var shortcut: Shortcut? = .optionSpace { didSet { needsDisplay = true; setAccessibilityValue(shortcut?.displayString ?? AppText.t("None")) } }
+    var shortcut: Shortcut? = .defaultToggle { didSet { needsDisplay = true; setAccessibilityValue(shortcut?.displayString ?? AppText.t("None")) } }
     var onRecord: ((Shortcut) -> Void)?
     var onReject: ((String) -> Void)?
     /// Extra check after the basic rules; returns why `new` isn't allowed, or nil if it is.

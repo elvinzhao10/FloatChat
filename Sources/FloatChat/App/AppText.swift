@@ -26,13 +26,20 @@ enum AppText {
         return text
     }
     private static let chinese: [String: String] = [
+        "Dynamic Window Size": "动态调整窗口大小",
+        "Drop to keep on shelf": "松开以暂存文件",
+        "items": "个项目", "Copy All Items": "复制全部项目", "Click to see items or drag all": "点击查看项目，拖动全部项目",
+        "Copy File": "复制文件", "Show Tab Strip": "显示标签栏", "Copy Page Link": "复制页面链接", "Add Files or Folders": "添加文件或文件夹",
+        "Clear Shelf": "清空暂存栏", "Remove from Shelf": "从暂存栏移除", "Stage Last Download": "暂存最近下载的文件",
+        "Click to preview or drag to a chat": "点击预览或拖到聊天中", "Drop files here to keep them on the shelf": "拖放文件到此处暂存",
         "Add Another Account": "添加另一个账号", "Rename Account": "重命名账号",
         "Download failed": "下载失败", "Downloads": "下载", "Downloading…": "正在下载…", "Open Downloads Folder": "打开下载文件夹",
         "Chat Overview": "聊天总览", "More Actions": "更多操作",
         "Website Icon": "网站图标", "Choose Icon…": "选取图标…", "Use Website Icon": "使用网站图标",
         "Couldn’t use this icon.": "无法使用此图标。", "Choose a PNG, JPEG, GIF, ICO, or WebP image under 5 MB.": "请选择小于 5 MB 的 PNG、JPEG、GIF、ICO 或 WebP 图片。",
         "Floating Window": "悬浮窗口", "Translucency": "透明度",
-        "Open window at": "窗口打开位置", "Last position": "上次位置", "Default position": "默认位置",
+        "Open window at": "窗口打开位置", "Last position": "上次位置", "Center on pointer’s display": "在指针所在屏幕居中",
+        "Reset translucency to 40%": "将透明度重置为 40%",
         "Hide when clicking outside": "点击窗口外时隐藏", "Website Zoom": "网页缩放",
         "Website zoom shortcuts": "网页缩放快捷键", "You’re offline.": "当前没有网络连接。",
         "Still loading…": "页面仍在加载…", "Loading…": "正在加载…",

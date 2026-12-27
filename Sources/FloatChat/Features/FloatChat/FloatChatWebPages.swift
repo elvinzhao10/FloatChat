@@ -119,7 +119,7 @@ extension FloatChatController {
         websiteAudioRelay.stop(in: view)
         let provider = providers[selectedIndex]
         let key = provider.key
-        var parked = ParkedPage(view: view, parkedAt: .now, isPinned: provider.isPinned, failureURL: failureURL)
+        var parked = ParkedPage(view: view, parkedAt: .now, isPinned: provider.isPinned, surfaceColor: surfaceColor, failureURL: failureURL)
         if let url = provider.conversationURL {
             pinnedDrafts.capture(view, key: key, url: url)
             parked.titleObservation = view.observe(\.title, options: [.new]) { [weak self] view, _ in
@@ -155,6 +155,7 @@ extension FloatChatController {
         let cached = takeParkedPage(for: providers[selectedIndex])
         let view = cached?.view ?? makeWebView(for: providers[selectedIndex])
         webView = view
+        surfaceColor = cached?.surfaceColor ?? .windowBackgroundColor
         applySurfaceAppearance()
         generationIndicator.stopWatching(view)
         failureURL = cached?.failureURL
@@ -170,8 +171,10 @@ extension FloatChatController {
         updateWebsiteIdentity()
         if cached == nil { view.load(pageRequest(chatURL)) }
         trackPageLoad(view)
-        focusSelectedPage()
-        attachPendingRecording()
+        if panel?.isVisible == true {
+            focusSelectedPage()
+            attachPendingRecording()
+        }
     }
 
     func makeWebView(for provider: Provider) -> WKWebView {
@@ -181,7 +184,8 @@ extension FloatChatController {
         config.userContentController.addScriptMessageHandler(websiteAudioRelay, contentWorld: .page,
                                                               name: WebsiteAudioRelay.handler)
         configureScripts(config.userContentController)
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = ShelfWebView(frame: .zero, configuration: config)
+        webView.shelf = shelf
         webView.customUserAgent = Self.safariUserAgent
         webView.uiDelegate = self
         webView.navigationDelegate = self

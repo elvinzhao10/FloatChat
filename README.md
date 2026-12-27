@@ -6,7 +6,7 @@
   <p>macOS 14+ · Apple silicon and Intel</p>
   <p>FloatChat packs the chat websites you already use into a small, native macOS window. It uses Swift, AppKit, and the WebKit browser engine built into macOS. Pages are released when they’re idle, and there’s no separate browser runtime to ship.</p>
   <p>Sign in directly on each website. WebKit keeps FloatChat’s sessions locally, separately from your default browser. FloatChat needs no account or API key of its own. Keep it alongside your other Mac apps, or open the current page in your default browser anytime.</p>
-  <p><img src="docs/images/panel.png" width="350" alt="FloatChat’s rounded panel with all nine provider icons and the ChatGPT composer"></p>
+  <p><img src="docs/images/panel.png" width="350" alt="FloatChat’s quick-switch tabs and ChatGPT composer"></p>
   <p><img src="Resources/Providers/chatgpt.png" width="24" height="24" alt="ChatGPT"> <img src="Resources/Providers/claude.png" width="24" height="24" alt="Claude"> <img src="Resources/Providers/deepseek.png" width="24" height="24" alt="DeepSeek"> <img src="Resources/Providers/kimi.png" width="24" height="24" alt="Kimi"> <img src="Resources/Providers/gemini.png" width="24" height="24" alt="Gemini"> <img src="Resources/Providers/perplexity.png" width="24" height="24" alt="Perplexity"> <img src="Resources/Providers/copilot.png" width="24" height="24" alt="Copilot"> <img src="Resources/Providers/grok.png" width="24" height="24" alt="Grok"> <img src="Resources/Providers/doubao.png" width="24" height="24" alt=""></p>
   <p>Nine built-in providers, plus any HTTPS chat website you add.</p>
 </div>
@@ -14,13 +14,13 @@
 ## Get started
 
 1. Download the **DMG**, open it, and drag **FloatChat** into **Applications**. The ZIP contains the same app.
-2. Open FloatChat from **Applications**. Use its menu bar icon to reopen the window, or enable the global shortcut in **Settings → General** for **⌥Space** access.
-3. Pick a provider icon and sign in on its website with your existing account. FloatChat works without API keys.
+2. Open FloatChat from **Applications**. Use its menu bar icon to reopen the window, or enable the global shortcut in **Settings → General** for **⌃Space** access.
+3. Click a provider icon and sign in on its website with your existing account. FloatChat works without API keys.
 
 <details>
 <summary>If macOS blocks the first launch</summary>
 
-For ad-hoc-signed builds such as 0.4.0, macOS may require a first-launch approval. After trying to open it, verify the download came from the official release page, then choose **System Settings → Privacy & Security → Open Anyway**. [Apple’s first-launch guide](https://support.apple.com/en-us/102445)
+For ad-hoc-signed builds, macOS may require a first-launch approval. After trying to open it, verify the download came from the official release page, then choose **System Settings → Privacy & Security → Open Anyway**. [Apple’s first-launch guide](https://support.apple.com/en-us/102445)
 
 </details>
 
@@ -28,13 +28,31 @@ For ad-hoc-signed builds such as 0.4.0, macOS may require a first-launch approva
 
 | To… | Do this |
 | --- | --- |
-| Switch chats | Click a provider icon or press **⌘1–9**. Click the **Chat Overview** icon or press **⇧⌘F** to browse pinned conversations and instant chats in a popover above the current chat. Press **⌃Tab** or **⌃⇧Tab** to cycle through visible tabs, including pins. Right-click any tab and choose **Switch Chat** to find a pin by topic and account. |
-| Use a second account | Right-click a tab and choose **Add Another Account**. Sign in on the new tab. Its pins retain that login. |
-| Keep a conversation | Click the pin to save its link. Instant chats and pins share the same strip. Pinned tabs have a small pin badge. Hover a pin for its account and topic. Right-click it to rename or close it. |
-| Adjust page size | Press **⌘+**, **⌘−**, or **⌘0** to reset. Use the percentage next to any chat in **Settings → Chats** for a slider. Each pinned chat can have its own zoom. |
+| Switch chats | Click an icon or open Chat Overview with **⇧⌘F**. Move with **↑** and **↓**, then press **Return** to switch or **Esc** to cancel. Use **⌃Tab**, **⌃⇧Tab**, or **⌘1–9** for quick switching. Choose **… → Show Tab Strip** in Chat Overview to toggle the draggable icons. |
+| Manage chats | Right-click a row in Chat Overview to copy a page link, adjust zoom, or add an account. Use **…** to reset the window size or expand and restore it. |
+| Keep a conversation | Click the pin to save the current conversation. Right-click a pin in Chat Overview to rename or close it. |
+| Adjust page size | Press **⌘+**, **⌘−**, or **⌘0** to reset. Use the slider next to each chat in **Settings → Chats**. Each pinned chat can have its own zoom. |
 | Move or resize | Drag the top edge to move, drag the corner to resize, or double-click the header to expand and restore. |
 | Continue in your browser | Choose **Open in Browser** in the toolbar to open the current page in your default browser. Use it when a provider requires a browser for sign-in or uploads. |
 | Attach or download a file | Use the site’s upload button, paste, or drag a file in where supported. Completed downloads go to Downloads. Choose **Downloads** from the Float Chat menu bar icon to see progress or select a recent file to reveal it in Finder. |
+
+The window grows temporarily for files and for pinned chats at the default size. Drag the corner to choose your own height, or turn off **Chat Overview → … → Dynamic Window Size**.
+
+## Move files between chats
+
+Drag files or folders over the **upper half of a chat** and release when the shelf symbol appears. Drop near the composer in the lower half for direct website uploads.
+
+- Drag the stack into a supported chat or a Finder folder to copy all the files together.
+- Click the stack to drag one item, preview it with Quick Look, or remove it. Items with the same name show their parent folders. A single file opens directly in Quick Look.
+- Right-click the stack to copy all files or reveal them in Finder. When macOS spring loading is enabled, pause over a chat icon during a file drag to switch chats.
+
+Choose **… → Stage Last Download** in Chat Overview to reuse a recent download.
+
+Each folder stays together as one item. The shelf does not scan or expand folders. Direct folder uploads depend on the website.
+
+Items stay on the shelf across chat switches until you remove them or quit. Staging keeps local references. The website receives a file only when you attach it. Clearing the shelf leaves the originals in place.
+
+<p align="center"><img src="docs/images/overview.png" width="275" alt="Chat Overview showing a sample pin and instant chats"> <img src="docs/images/drop.png" width="275" alt="Drop hint in the upper half of a chat"> <img src="docs/images/shelf.png" width="275" alt="Shelf with a folder and two documents above the chat"></p>
 
 ## Record audio or dictate
 
@@ -50,15 +68,15 @@ On macOS 14.2 or later, recording and website dictation can include your microph
 
 ## Add your own chat platform
 
-1. Click the sliders icon to open **Settings → Chats**.
+1. Click the gear or press **⌘,** and select **Chats**.
 2. Enter a name and the platform’s HTTPS address, such as `https://chat.example.com`, then click **＋**.
 3. Click the new icon in the floating window and sign in on the website.
 
 <p align="center"><img src="docs/images/websites.png" width="460" alt="Chats settings with website name, address and add button at the bottom"></p>
 
-Settings can stay open beside the floating window. In **Chats**, drag to reorder, hide sites with their switches, click the pencil to change a built-in or custom site’s name or address, or rename a pin. Click a website’s icon to choose a local image, restore the site’s icon, or refresh it. Right-click a tab to check its hostname or change its zoom. In **General → Floating Window**, choose the last or default position, hide the window on outside clicks, or adjust **Translucency** with a slider. The slider reveals blurred glass behind page backgrounds. Text, icons, and embedded media keep their original opacity. macOS 26 and later use Liquid Glass.
+Settings can stay open beside the floating window. In **Chats**, drag to reorder, hide sites with their switches, click the pencil to change a built-in or custom site’s name or address, or rename a pin. Click a website’s icon to choose a local image, restore the site’s icon, or refresh it. Right-click a tab to check its hostname or change its zoom. In **General → Floating Window**, keep the last position or center the window on the display under the pointer, hide the window on outside clicks, or adjust **Translucency** with a slider. Click the percentage to reset translucency to 40%. The slider reveals blurred glass behind page backgrounds. Text, icons, and embedded media keep their original opacity. macOS 26 and later use Liquid Glass.
 
-<p align="center"><img src="docs/images/general.png" width="460" alt="General settings with the Translucency slider and separate retention timers for instant and pinned chats"></p>
+<p align="center"><img src="docs/images/general.png" width="460" alt="General settings with window translucency, opening position and recording preferences"></p>
 
 ## Page retention and sign-ins
 

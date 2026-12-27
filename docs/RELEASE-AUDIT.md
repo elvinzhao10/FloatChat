@@ -1,5 +1,11 @@
 # FloatChat release checks
 
+## 0.5.2 (build 73)
+
+- The universal community build is ad-hoc signed without Apple notarization or Sparkle. Both Mach-O slices target macOS 14. Tests ran on Apple silicon. Intel execution was not tested.
+- `make check` passed, including website audio, click delivery through Chat Overview, keyboard selection and restoration, folder and multi-file pasteboard round trips, individual removal, and compact window sizing. The live WebKit panel test used a signed-out ChatGPT session. Website upload support varies.
+- Verified the ZIP extraction and code signature, DMG integrity, Applications shortcut, and both SHA-256 checksums. The executable on the read-only mounted disk image matched the release build byte for byte.
+
 ## 0.4.0 (build 44)
 
 - The local provider, language, shortcut, audio, and panel suites passed on Apple silicon. A separate SpeechTranscriber probe recognized machine-generated speech before capture ended. The WebKit fixtures cover PCM delivery to the website, keeping dictation alive while the panel is hidden, and replacing the live preview with text returned by the website.
