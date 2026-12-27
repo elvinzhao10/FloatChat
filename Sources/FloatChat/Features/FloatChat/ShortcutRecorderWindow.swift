@@ -83,7 +83,8 @@ final class ShortcutRecorderWindow: NSObject, NSWindowDelegate {
     /// taking one would break it in the panel, or everywhere for the global shortcut. Matched
     /// by key character, as menu key equivalents are, so they hold on any keyboard layout.
     private static let reserved: [(key: String, modifiers: Int, name: String)] = [
-        ("S", cmdKey | shiftKey, "Add Files"), (",", cmdKey, "Settings"), ("X", cmdKey, "Cut"), ("C", cmdKey, "Copy"), ("V", cmdKey, "Paste"),
+        ("F", cmdKey | shiftKey, "Chat Overview"), ("M", cmdKey, "Hide Chat"),
+        ("S", cmdKey | shiftKey, "Add Files or Folders"), (",", cmdKey, "Settings"), ("X", cmdKey, "Cut"), ("C", cmdKey, "Copy"), ("V", cmdKey, "Paste"),
         ("V", cmdKey | optionKey | shiftKey, "Paste and Match Style"), ("A", cmdKey, "Select All"),
         ("Z", cmdKey, "Undo"), ("Z", cmdKey | shiftKey, "Redo"), ("W", cmdKey, "Close"), ("Q", cmdKey, "Quit"),
         ("[", cmdKey, "Back"), ("]", cmdKey, "Forward"),

@@ -49,6 +49,7 @@ final class FloatChatPanel: NSPanel {
     var dismissChatOverview: (() -> Bool)?
     var onPointerDown: ((NSPoint) -> Void)?
     var onAddFiles: (() -> Void)?
+    weak var fileShelf: FileShelf?
     var onSettings: (() -> Void)?
     var onChatOverview: (() -> Void)?
     var onOverviewArrow: ((Int) -> Void)?
@@ -71,7 +72,18 @@ final class FloatChatPanel: NSPanel {
     }
 
     func detachKeyboardFromPage(_ page: WKWebView) {
-        if keyboardBelongs(to: page) { makeFirstResponder(nil) }
+        if keyboardBelongs(to: page) {
+            // WebKit clears a noneditable selection when the panel changes responder.
+            // Keep a range in this document only. No selected text leaves WebKit.
+            page.evaluateJavaScript("""
+                (() => {
+                    const selection = getSelection();
+                    globalThis.floatChatRange = selection?.rangeCount && !selection.isCollapsed
+                        ? selection.getRangeAt(0).cloneRange() : null;
+                })()
+                """, in: nil, in: .defaultClient, completionHandler: nil)
+            makeFirstResponder(nil)
+        }
         if keyboardPage === page { keyboardPage = nil }
     }
 
@@ -373,6 +385,18 @@ final class FloatChatPanel: NSPanel {
         }
         if handleLocalShortcut(event) { return true }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "v",
+           attachedSheet == nil, let fileShelf, FileShelf.containsAttachment(.general) {
+            if onOverviewArrow != nil {
+                _ = dismissChatOverview?()
+                return fileShelf.pasteAttachment(.general)
+            }
+            if let page = keyboardPage as? ShelfWebView, page.window === self,
+               keyboardBelongs(to: page) || firstResponder === self || firstResponder == nil {
+                focusKeyboardPage()
+                return page.pasteAttachment(from: .general)
+            }
+        }
         if zoomKeysEnabled, modifiers == .command || modifiers == [.command, .shift] {
             switch event.charactersIgnoringModifiers {
             case "=", "+":

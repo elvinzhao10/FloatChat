@@ -1,5 +1,13 @@
 # FloatChat version history
 
+## 0.5.3
+
+- **Learn the essentials in one screen.** Quick Start shows how to switch chats, pin a conversation, stage files, and set up the global shortcut. Press **⇧⌘F** to jump into Chat Overview or replay the guide from **Settings → General → Show Quick Start**.
+- **Paste screenshots and Finder files with ⌘V.** Supported sites receive the paste directly. If the page ignores it, FloatChat keeps the item on the shelf. Folders go straight to the shelf.
+- **Keep attachments local until you’re ready.** Open Chat Overview and press **⌘V** to stage files or images without passing them to the website. Drag them into a chat or Finder later.
+- **Keep your place.** Selected reply text survives switching tabs and opening Chat Overview. Keyboard focus returns to the chat after choosing files.
+- **Find shortcuts faster.** General settings now shows your saved shortcut near the top. Press Return to add a website in Chats.
+
 ## 0.5.2
 
 - **Collect files across chats.** Drop files and folders on the upper half of the window. Drag the stack to Finder or a supported chat, or click to preview and remove individual items. Files with the same name show their parent folders.

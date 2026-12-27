@@ -58,6 +58,7 @@ struct ChatSettingsView: View {
     let pinnedRetention: Int
     let setRetention: (Int, Bool) -> Void
     let shortcutControls: [ShortcutControl]
+    let replayQuickStart: () -> Void
     let shortcuts: () -> Void
     let reorder: (IndexSet, Int) -> Void
     let remove: (Int) -> Void
@@ -175,6 +176,18 @@ struct ChatSettingsView: View {
 
     }
 
+    private var canAddWebsite: Bool {
+        !fields.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !fields.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func addWebsite() {
+        guard canAddWebsite else { return }
+        fields.invalid = !add(fields.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                              fields.address.trimmingCharacters(in: .whitespacesAndNewlines))
+        if !fields.invalid { fields.name = ""; fields.address = "" }
+    }
+
     private var chats: some View {
         VStack(alignment: .leading, spacing: 10) {
             List {
@@ -191,13 +204,14 @@ struct ChatSettingsView: View {
             HStack(spacing: 12) {
                 TextField(AppText.t("Website name"), text: $fields.name).frame(width: 120)
                 TextField(AppText.t("Website address"), text: $fields.address)
-                Button {
-                    fields.invalid = !add(fields.name.trimmingCharacters(in: .whitespacesAndNewlines), fields.address)
-                    if !fields.invalid { fields.name = ""; fields.address = "" }
-                } label: { Image(systemName: "plus.circle.fill").font(.title3) }
+                    .autocorrectionDisabled()
+                Button(action: addWebsite) { Image(systemName: "plus.circle.fill").font(.title3) }
                     .buttonStyle(.plain).help(AppText.t("Add Website")).accessibilityLabel(AppText.t("Add Website"))
-                    .disabled(fields.name.isEmpty || fields.address.isEmpty)
+                    .disabled(!canAddWebsite)
             }.textFieldStyle(.roundedBorder).controlSize(.regular)
+                .onSubmit(addWebsite)
+                .onChange(of: fields.name) { fields.invalid = false }
+                .onChange(of: fields.address) { fields.invalid = false }
                 .padding(.horizontal, 4)
             if fields.invalid { Text(AppText.t("Enter a name and a unique HTTPS website address.")).font(.caption).foregroundStyle(.red) }
         }.padding(.horizontal, 16).padding(.bottom, 16)
@@ -237,11 +251,25 @@ struct ChatSettingsView: View {
 
     private var general: some View {
         Form {
+            Button(action: replayQuickStart) {
+                Label(AppText.t("Show Quick Start…"), systemImage: "book")
+            }
             Toggle(AppText.t("Launch at Login"), isOn: Binding(
                 get: { loginStatus == .enabled || loginStatus == .requiresApproval },
                 set: { setLaunchAtLogin($0) }))
             if loginStatus == .requiresApproval {
                 Button(AppText.t("Approve in Login Items…")) { SMAppService.openSystemSettingsLoginItems() }
+            }
+            Section(AppText.t("Shortcuts")) {
+                ForEach(shortcutControls) { control in
+                    Toggle(control.id == "miniChat" ? control.title + "  " + Shortcut.load().displayString : control.title, isOn: Binding(get: { control.checked }, set: { _ in control.toggle() }))
+                        .disabled(!control.enabled)
+                    if let detail = control.detail {
+                        Text(detail).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Button(AppText.t("Keyboard Shortcuts…"), action: shortcuts)
+                Toggle(AppText.t("Website zoom shortcuts") + " (⌘+, ⌘−)", isOn: panelSetting(zoomKeysEnabled, "zoomKeysEnabled"))
             }
             Section(AppText.t("Floating Window")) {
                 LabeledContent {
@@ -309,17 +337,6 @@ struct ChatSettingsView: View {
                 retentionPicker("Pinned Conversations", value: pinnedRetention, pinned: true)
             } header: {
                 settingLabel("Keep inactive chats", help: "After the time expires, instant chats start fresh and pins reopen their saved conversation. Sign-ins are kept.")
-            }
-            Section(AppText.t("Shortcuts")) {
-                Toggle(AppText.t("Website zoom shortcuts") + " (⌘+, ⌘−)", isOn: panelSetting(zoomKeysEnabled, "zoomKeysEnabled"))
-                ForEach(shortcutControls) { control in
-                    Toggle(control.title, isOn: Binding(get: { control.checked }, set: { _ in control.toggle() }))
-                        .disabled(!control.enabled)
-                    if let detail = control.detail {
-                        Text(detail).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Button(AppText.t("Keyboard Shortcuts…"), action: shortcuts)
             }
             Section(AppText.t("Privacy")) {
                 Button(AppText.t(clearingWebsiteData ? "Clearing website data…" : "Clear All Website Sign-ins…"),

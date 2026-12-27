@@ -306,10 +306,19 @@ extension FloatChatController {
             self.closeChatOverview()
             self.addAccount(for: self.providers[self.selectedIndex])
         })
+        if FileShelf.containsAttachment(.general) {
+            menu.addItem(ActionMenuItem(AppText.t("Paste to Shelf")) { [weak self] in
+                guard let self else { return }
+                self.closeChatOverview()
+                self.shelf?.pasteAttachment(.general)
+                self.focusSelectedPage()
+            })
+        }
         if let last = downloadResults.first(where: { $0.error == nil && FileManager.default.fileExists(atPath: $0.url.path) }) {
             menu.addItem(ActionMenuItem(AppText.t("Stage Last Download")) { [weak self] in
                 self?.closeChatOverview()
                 self?.shelf?.stage([last.url])
+                self?.focusSelectedPage()
             })
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY), in: sender)

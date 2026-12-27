@@ -220,15 +220,29 @@ extension FloatChatController {
     }
 
     private func focusComposer() {
-        // Best effort: chatgpt.com's composer is a contenteditable #prompt-textarea.
+        // Returning from another tab or the overview must not collapse a reply selection.
+        // Avoid focusing hidden fallback textareas behind a rich-text editor.
         webView?.evaluateJavaScript("""
             (() => {
                 const active = document.activeElement;
-                if (!active?.isContentEditable && !active?.matches('input, textarea, select, iframe')) {
-                    document.querySelector('#prompt-textarea, [contenteditable="true"][role="textbox"], textarea')?.focus({preventScroll:true});
+                const range = globalThis.floatChatRange;
+                delete globalThis.floatChatRange;
+                if (range && !range.collapsed && range.commonAncestorContainer.isConnected &&
+                    getSelection()?.isCollapsed && active === document.body) {
+                    getSelection().addRange(range);
+                    return;
+                }
+                if (document.getSelection()?.isCollapsed === false || active?.isContentEditable ||
+                    active?.matches('input, textarea, select, iframe') || document.querySelector('dialog[open], [aria-modal="true"]')) return;
+                for (const field of document.querySelectorAll('#prompt-textarea, [contenteditable][role="textbox"], textarea, [contenteditable="true"].ProseMirror')) {
+                    if (!(field.isContentEditable || field.matches('textarea:not(:disabled):not([readonly])')) ||
+                        field.closest('[inert], [aria-hidden="true"]') || !field.getClientRects().length ||
+                        getComputedStyle(field).visibility !== 'visible') continue;
+                    field.focus({preventScroll:true});
+                    if (document.activeElement === field) break;
                 }
             })()
-            """)
+            """, in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     static func isHTTPSPage(_ url: URL?) -> Bool {

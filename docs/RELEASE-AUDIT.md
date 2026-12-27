@@ -1,5 +1,12 @@
 # FloatChat release checks
 
+## 0.5.3 (build 76)
+
+- Ran `FLOATCHAT_TEST_EDIT_KEYS=1 make check` on Apple silicon. Local WebKit fixtures received a generated image and a Finder file, handled ignored pastes through the shelf, and preserved selected text across tab switches. No live uploads were tested.
+- Verified first-launch presentation, shortcut setup, replay from General, Escape dismissal and opening Chat Overview with ⇧⌘F. Reviewed screenshots of the guide and General settings.
+- Verified both SHA-256 checksums, extracted the ZIP and mounted the DMG read-only. Both signatures passed verification, the executables matched and the Applications shortcut pointed to /Applications. Both slices target macOS 14. Intel execution was not tested.
+- Community packages use ad-hoc signing without Apple notarization or Sparkle.
+
 ## 0.5.2 (build 73)
 
 - The universal community build is ad-hoc signed without Apple notarization or Sparkle. Both Mach-O slices target macOS 14. Tests ran on Apple silicon. Intel execution was not tested.

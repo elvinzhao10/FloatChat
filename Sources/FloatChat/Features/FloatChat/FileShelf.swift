@@ -2,15 +2,22 @@ import AppKit
 import QuickLookUI
 import WebKit
 
-/// Session-only references. A website receives a file only when the user drags it there.
+/// Session-only references. Staging never sends files to a website.
 final class FileShelf: NSView {
     static let rowHeight: CGFloat = 44
+    var pickerClosed: (() -> Void)?
     var visibilityChanged: (() -> Void)?
     private(set) var files: [URL] = []
     let bundle = ShelfFileButton()
     private var collection: NSPopover?
     private(set) var rows = NSStackView()
     private var preview: NSPopover?
+    private let imageFolder = FileManager.default.temporaryDirectory
+        .appendingPathComponent("FloatChat-" + UUID().uuidString, isDirectory: true)
+    private var imageNumber = 0
+    private var ownedImages = Set<URL>()
+    private var copiedImages = Set<URL>()
+    private var copiedRevision: Int?
 
     init() {
         super.init(frame: .zero)
@@ -39,7 +46,9 @@ final class FileShelf: NSView {
         ])
         wantsLayer = true
         isHidden = true
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes([.fileURL, .png, .tiff])
+        NotificationCenter.default.addObserver(self, selector: #selector(removeTemporaryImages),
+            name: NSApplication.willTerminateNotification, object: nil)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -64,6 +73,7 @@ final class FileShelf: NSView {
         picker.allowsMultipleSelection = true
         picker.beginSheetModal(for: window) { [weak self] result in
             if result == .OK { self?.stage(picker.urls) }
+            self?.pickerClosed?()
         }
     }
 
@@ -71,12 +81,48 @@ final class FileShelf: NSView {
         board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
 
+    static func containsAttachment(_ board: NSPasteboard) -> Bool {
+        if board.availableType(from: [.fileURL]) != nil { return true }
+        // Rich text copied from a web page may also include a rendered preview.
+        return board.availableType(from: [.string, .html, .rtf]) == nil &&
+            board.availableType(from: [.png, .tiff]) != nil
+    }
+
+    @objc func removeTemporaryImages() {
+        for url in ownedImages { try? FileManager.default.removeItem(at: url) }
+        if (try? FileManager.default.contentsOfDirectory(atPath: imageFolder.path))?.isEmpty == true {
+            try? FileManager.default.removeItem(at: imageFolder)
+        }
+    }
+
+    @discardableResult
+    func pasteAttachment(_ board: NSPasteboard) -> Bool {
+        if board.availableType(from: [.fileURL]) != nil { return stage(Self.read(board)) }
+        guard Self.containsAttachment(board) else { return false }
+        let png = board.data(forType: .png) ?? board.data(forType: .tiff).flatMap {
+            NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:])
+        }
+        guard let png, NSBitmapImageRep(data: png) != nil else { return false }
+        do {
+            try FileManager.default.createDirectory(at: imageFolder, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            imageNumber += 1
+            let url = imageFolder.appendingPathComponent(AppText.t("Pasted Image") + " \(imageNumber).png")
+            try png.write(to: url, options: .atomic)
+            ownedImages.insert(url)
+            return stage([url])
+        } catch {
+            NSSound.beep()
+            return false
+        }
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         sender.draggingSource is ShelfFileButton || !sender.draggingSourceOperationMask.contains(.copy) ? [] : .copy
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        stage(Self.read(sender.draggingPasteboard))
+        pasteAttachment(sender.draggingPasteboard)
     }
 
     @discardableResult
@@ -103,6 +149,14 @@ final class FileShelf: NSView {
 
     private func rebuild() {
         preview?.close()
+        // Remove only shelf-owned previews. Never delete a user-supplied file.
+        // A copied bundle contains file URLs. Keep its images usable after Clear Shelf.
+        if copiedRevision != NSPasteboard.general.changeCount { copiedImages.removeAll() }
+        for url in ownedImages.subtracting(files).subtracting(copiedImages) {
+            try? FileManager.default.removeItem(at: url)
+            ownedImages.remove(url)
+        }
+        if ownedImages.isEmpty && imageNumber > 0 { removeTemporaryImages() }
         let editing = collection?.isShown == true && files.count > 1
         if !editing {
             collection?.close()
@@ -140,9 +194,18 @@ final class FileShelf: NSView {
 
     private func fileMenu(_ urls: [URL]) -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(ActionMenuItem(AppText.t(urls.count == 1 ? "Copy" : "Copy All Items")) {
+        let folder = imageFolder
+        menu.addItem(ActionMenuItem(AppText.t(urls.count == 1 ? "Copy" : "Copy All Items")) { [weak self] in
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.writeObjects(urls as [NSURL])
+            if urls.count == 1, urls[0].deletingLastPathComponent() == folder,
+               let image = NSImage(contentsOf: urls[0]) {
+                NSPasteboard.general.writeObjects([image])
+            } else {
+                if NSPasteboard.general.writeObjects(urls as [NSURL]), let self {
+                    self.copiedImages = self.ownedImages.intersection(urls)
+                    self.copiedRevision = NSPasteboard.general.changeCount
+                }
+            }
         })
         menu.addItem(ActionMenuItem(AppText.t("Show in Finder")) {
             NSWorkspace.shared.activateFileViewerSelecting(urls)
@@ -268,6 +331,43 @@ final class ShelfWebView: WKWebView {
     weak var shelf: FileShelf?
     private var staging = false
     private var hint: NSView?
+
+    /// Send a real paste to WebKit. A site that consumes the event or inserts
+    /// content keeps ownership. If it does neither, offer the same item locally.
+    func pasteAttachment(from board: NSPasteboard) -> Bool {
+        guard let shelf else { return false }
+        let revision = board.changeCount
+        let pageURL = url
+        if board.availableType(from: [.fileURL]) != nil,
+           FileShelf.read(board).contains(where: { $0.hasDirectoryPath }) {
+            return shelf.pasteAttachment(board)
+        }
+        callAsyncJavaScript("""
+            return await new Promise(resolve => {
+                let inserted = false;
+                const input = event => { if (event.isTrusted) inserted = true; };
+                const finish = accepted => {
+                    clearTimeout(timer);
+                    window.removeEventListener('paste', paste, true);
+                    window.removeEventListener('input', input, true);
+                    resolve(accepted);
+                };
+                const paste = event => {
+                    if (!event.isTrusted) return;
+                    setTimeout(() => finish(event.defaultPrevented || inserted), 0);
+                };
+                const timer = setTimeout(() => finish(inserted), 600);
+                window.addEventListener('paste', paste, true);
+                window.addEventListener('input', input, true);
+            });
+            """, arguments: [:], in: nil, in: .defaultClient) { [weak self, weak shelf] result in
+                guard let self, let shelf, self.url == pageURL, self.window?.isVisible == true,
+                      board.changeCount == revision, case .success(let accepted) = result,
+                      accepted as? Bool == false else { return }
+                shelf.pasteAttachment(board)
+            }
+        return tryToPerform(#selector(NSText.paste(_:)), with: self)
+    }
 
     func targetsShelf(_ point: NSPoint) -> Bool {
         bounds.contains(point) && (isFlipped ? point.y < bounds.midY : point.y >= bounds.midY)

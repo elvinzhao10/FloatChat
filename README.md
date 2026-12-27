@@ -17,6 +17,10 @@
 2. Open FloatChat from **Applications**. Use its menu bar icon to reopen the window, or enable the global shortcut in **Settings → General** for **⌃Space** access.
 3. Click a provider icon and sign in on its website with your existing account. FloatChat works without API keys.
 
+Replay the guide anytime in **Settings → General → Show Quick Start**. Choose **Shortcut Settings** in the guide to see your current shortcut and turn it on.
+
+<p align="center"><img src="docs/images/quick-start.png" width="320" alt="FloatChat Quick Start guide"></p>
+
 <details>
 <summary>If macOS blocks the first launch</summary>
 
@@ -39,6 +43,8 @@ For ad-hoc-signed builds, macOS may require a first-launch approval. After tryin
 The window grows temporarily for files and for pinned chats at the default size. Drag the corner to choose your own height, or turn off **Chat Overview → … → Dynamic Window Size**.
 
 ## Move files between chats
+
+Press **⌘V** in a chat to paste a screenshot or Finder file. If the page ignores the paste, FloatChat keeps the item on the shelf. Folders go straight to the shelf. To keep an item local from the start, open **Chat Overview** and press **⌘V** or choose **… → Paste to Shelf**. Drag it into the chat when ready.
 
 Drag files or folders over the **upper half of a chat** and release when the shelf symbol appears. Drop near the composer in the lower half for direct website uploads.
 
@@ -76,7 +82,7 @@ On macOS 14.2 or later, recording and website dictation can include your microph
 
 Settings can stay open beside the floating window. In **Chats**, drag to reorder, hide sites with their switches, click the pencil to change a built-in or custom site’s name or address, or rename a pin. Click a website’s icon to choose a local image, restore the site’s icon, or refresh it. Right-click a tab to check its hostname or change its zoom. In **General → Floating Window**, keep the last position or center the window on the display under the pointer, hide the window on outside clicks, or adjust **Translucency** with a slider. Click the percentage to reset translucency to 40%. The slider reveals blurred glass behind page backgrounds. Text, icons, and embedded media keep their original opacity. macOS 26 and later use Liquid Glass.
 
-<p align="center"><img src="docs/images/general.png" width="460" alt="General settings with window translucency, opening position and recording preferences"></p>
+<p align="center"><img src="docs/images/general.png" width="460" alt="Quick Start, shortcut controls and floating window preferences"></p>
 
 ## Page retention and sign-ins
 

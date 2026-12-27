@@ -33,10 +33,12 @@ cat > "$WORK/disk/Start Here.txt" <<'TEXT'
 FloatChat
 
 Drag FloatChat into Applications, then open it there.
-Choose a chat icon to switch websites. Open Settings to add or arrange sites.
+Choose a chat icon to switch websites. Replay Quick Start anytime in
+Settings > General. You can also enable the global shortcut there.
 Use Shift-Command-F to choose a chat with the arrow keys and Return.
 Drop files on the upper half of a chat to collect them. Drag the stack into
-a supported chat or Finder when you are ready.
+a supported chat or Finder when you are ready. To paste a screenshot
+without sending it to a website, open Chat Overview and press Command-V.
 TEXT
 if [[ -z "${NOTARY_PROFILE:-}" ]]; then
     cat >> "$WORK/disk/Start Here.txt" <<'TEXT'

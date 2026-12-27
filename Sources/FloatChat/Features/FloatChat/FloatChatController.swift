@@ -197,6 +197,7 @@ final class FloatChatController: NSObject {
         }
         shelf?.appearance = appearance
         chromeView?.appearance = appearance
+        (panel?.attachedSheet as? QuickStartPanel)?.appearance = appearance
         settingsWindow?.appearance = appearance
     }
     var includesSystemAudio: Bool {
@@ -298,6 +299,11 @@ final class FloatChatController: NSObject {
         refreshPicker()
         updateSettings()
     }
+    func openShortcutSettings() {
+        settingsFields.generalSelected = true
+        showSettings()
+    }
+
     @objc func showSettings() {
         if settingsWindow == nil {
             let window = SettingsPanel(contentRect: NSRect(x: 0, y: 0, width: 500, height: 610), styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -373,6 +379,10 @@ final class FloatChatController: NSObject {
             pinnedRetention: retentionMinutes(forPinned: true),
             setRetention: { [weak self] minutes, pinned in self?.setRetention(minutes, forPinned: pinned) },
             shortcutControls: shortcutControls?() ?? [],
+            replayQuickStart: { [weak self] in
+                guard let self, let window = self.settingsWindow else { return }
+                self.presentQuickStart(on: window)
+            },
             shortcuts: { [weak self] in self?.configureShortcut?() },
             reorder: { [weak self] offsets, destination in self?.reorderProviders(offsets, to: destination) },
             remove: { [weak self] index in self?.removeProvider(index) },
@@ -1378,6 +1388,7 @@ final class FloatChatController: NSObject {
     func hide(restoreFocus: Bool) {
         guard let panel, panel.isVisible, !isHiding else { return }
         closeChatOverview()
+        if let guide = panel.attachedSheet as? QuickStartPanel { panel.endSheet(guide, returnCode: .cancel) }
         isHiding = true
         defer { isHiding = false }
         rememberPinnedPage()
@@ -1408,7 +1419,7 @@ final class FloatChatController: NSObject {
         if let overviewButton {
             overviewButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: AppText.t("Chat Overview"))
                 ?? NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: AppText.t("Chat Overview"))
-            overviewButton.toolTip = keys.isEmpty ? AppText.t("Chat Overview") : AppText.t("Generating reply")
+            overviewButton.toolTip = (keys.isEmpty ? AppText.t("Chat Overview") : AppText.t("Generating reply")) + "  ⇧⌘F"
         }
         let tabs = (providerTabs?.arrangedSubviews ?? []) + (pinnedTabs?.arrangedSubviews ?? [])
         for case let button as ChatTabButton in tabs { button.generating = keys.contains(button.tabKey) }
@@ -1426,6 +1437,7 @@ final class FloatChatController: NSObject {
     /// Closes the panel and releases the web view (the sign-in session stays in the data store).
     func tearDown() {
         closeChatOverview()
+        shelf?.removeTemporaryImages()
         pinnedDrafts.clear()
         generationIndicator.stop()
         cancelPageAppearance()
@@ -1498,7 +1510,7 @@ final class FloatChatController: NSObject {
         if disabledURLs.contains(providers[selectedIndex].key), let next = providers.firstIndex(where: { !disabledURLs.contains($0.key) }) { selectedIndex = next }
         let header = DraggableView()
         chromeView = header
-        header.toolTip = "Drag to move · Double-click to expand"
+        header.toolTip = AppText.t("Drag to move · Double-click to expand")
         let tabs = NSStackView()
         tabs.orientation = .horizontal
         tabs.spacing = 4
@@ -1552,11 +1564,13 @@ final class FloatChatController: NSObject {
         let pin = toolbarButton("pin", label: "Pin Conversation", action: #selector(togglePin(_:)))
         pinButton = pin
         let settings = toolbarButton("gearshape", label: "Settings", action: #selector(showSettings))
+        settings.toolTip = AppText.t("Settings") + "  ⌘,"
         let browser = toolbarButton("arrow.up.right.square", label: "Open in Browser", action: #selector(openInBrowser(_:)))
         let record = toolbarButton("record.circle", label: "Record and Attach Audio", action: #selector(toggleRecording))
         recordingButton = record
         updateRecordingButton()
         let overview = toolbarButton("sidebar.left", label: "Chat Overview", action: #selector(toggleChatOverview))
+        overview.toolTip = AppText.t("Chat Overview") + "  ⇧⌘F"
         overviewButton = overview
         let actions = NSStackView(views: [overview, pin, record, settings, browser])
         actions.detachesHiddenViews = false
@@ -1600,8 +1614,10 @@ final class FloatChatController: NSObject {
         pinnedRow = pinnedGroup
         let files = FileShelf()
         shelf = files
+        files.pickerClosed = { [weak self] in self?.focusSelectedPage() }
         files.visibilityChanged = { [weak self] in self?.fitChatWindow() }
         header.shelf = files
+        panel.fileShelf = files
         header.registerForDraggedTypes([.fileURL])
         header.toolTip = AppText.t("Drop files here to keep them on the shelf")
         panel.onAddFiles = { [weak self] in self?.chooseShelfFiles() }

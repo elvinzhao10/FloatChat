@@ -22,7 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MeetingRecorder.cleanUpStagingFromPreviousLaunch()
         AppUpdates.start()
         manager.start()
-        (manager.features.first as? FloatChatFeature)?.show()
+        (manager.features.first as? FloatChatFeature)?.show(atLaunch: true)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

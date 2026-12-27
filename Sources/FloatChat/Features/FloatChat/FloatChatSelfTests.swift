@@ -302,8 +302,124 @@ extension FloatChatController {
         }
     }
 
+    // Opt-in only. The regular suite must never replace the user's system clipboard.
+    private static func checkEditKeys(_ panel: FloatChatPanel, _ original: WKWebView, _ other: WKWebView,
+                                      _ controller: FloatChatController, _ first: Int) -> Bool {
+        let board = NSPasteboard.general
+        let previous = board.changeCount
+        var saved: [NSPasteboardItem] = []
+        for item in board.pasteboardItems ?? [] {
+            let copy = NSPasteboardItem()
+            for type in item.types {
+                guard let bytes = item.data(forType: type), copy.setData(bytes, forType: type) else { return false }
+            }
+            saved.append(copy)
+        }
+        guard previous == board.changeCount else { return false }
+        let sample = "FloatChat 测试 🍎"
+        var testChange: Int?
+        defer {
+            if board.changeCount == testChange || board.string(forType: .string) == sample {
+                board.clearContents()
+                if !saved.isEmpty { board.writeObjects(saved) }
+            }
+        }
+        func key(_ letter: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = .command) {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: code) else { return }
+            let handled = panel.performKeyEquivalent(with: event)
+            if !handled { panel.sendEvent(event) }
+            RunLoop.current.run(until: .now.addingTimeInterval(0.15))
+        }
+        func matches(_ view: WKWebView, _ script: String) -> Bool {
+            var result: Bool?
+            view.evaluateJavaScript(script) { value, _ in result = value as? Bool ?? false }
+            let limit = Date.now.addingTimeInterval(2)
+            while result == nil && Date.now < limit { RunLoop.current.run(until: .now.addingTimeInterval(0.02)) }
+            return result == true
+        }
+        print("Checking WebKit copy, paste, cut and paste without formatting")
+        guard matches(original, "document.querySelector('#answer').textContent = '\(sample)'; getSelection().selectAllChildren(document.querySelector('#answer')); true") else { return false }
+        key("c", 8)
+        guard board.string(forType: .string) == sample else { print("WebKit copy failed"); return false }
+        controller.selectProvider(1)
+        guard matches(other, "document.querySelector('#draft').select(); true") else { return false }
+        key("v", 9)
+        guard matches(other, "document.querySelector('#draft').value === '\(sample)'") else { print("WebKit paste failed"); return false }
+        key("a", 0)
+        key("x", 7)
+        guard matches(other, "document.querySelector('#draft').value === ''"), board.string(forType: .string) == sample else { print("WebKit cut failed"); return false }
+        key("v", 9, [.command, .shift, .option])
+        guard matches(other, "document.querySelector('#draft').value === '\(sample)'") else { print("Plain paste failed"); return false }
+        guard matches(other, """
+            document.querySelector('#draft').blur();
+            document.querySelector('#draft').hidden = true;
+            const rich = document.createElement('div');
+            rich.contentEditable = 'true';
+            rich.setAttribute('role','textbox');
+            rich.id = 'rich';
+            document.body.append(rich);
+            true
+            """) else { return false }
+        controller.focusSelectedPage()
+        guard matches(other, "document.activeElement.id === 'rich'") else { print("Visible editor not focused"); return false }
+        key("v", 9)
+        guard matches(other, "document.querySelector('#rich').textContent === '\(sample)'") else { print("Rich paste failed"); return false }
+        guard matches(other, """
+            window.pastedTypes = [];
+            window.readPaste = event => {
+                window.pastedTypes.push(Array.from(event.clipboardData.files, f => f.type).join(',') || 'none');
+                event.preventDefault();
+            };
+            document.addEventListener('paste', window.readPaste);
+            true
+            """) else { return false }
+        let png = NSImage(size: NSSize(width: 24, height: 24), flipped: false) { rect in
+            NSColor.blue.setFill(); rect.fill(); return true
+        }
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        do { try Data(sample.utf8).write(to: temp) } catch { return false }
+        defer { try? FileManager.default.removeItem(at: temp) }
+        board.clearContents()
+        board.writeObjects([png])
+        testChange = board.changeCount
+        key("v", 9)
+        guard matches(other, "pastedTypes[0]?.startsWith('image/') === true") else { print("Image paste failed"); return false }
+        board.clearContents()
+        board.writeObjects([temp as NSURL])
+        testChange = board.changeCount
+        key("v", 9)
+        guard matches(other, "pastedTypes.length === 2 && pastedTypes[1] === 'text/plain'") else { print("File paste failed"); return false }
+        RunLoop.current.run(until: .now.addingTimeInterval(0.7))
+        guard let shelf = controller.shelf, shelf.isHidden else { print("Duplicate paste fallback"); return false }
+        guard matches(other, "document.removeEventListener('paste',window.readPaste); document.querySelector('#rich').blur();true") else { return false }
+        key("v", 9)
+        RunLoop.current.run(until: .now.addingTimeInterval(0.7))
+        guard shelf.files == [temp] else { print("Unhandled file missing from shelf"); return false }
+        shelf.clear()
+        board.clearContents()
+        board.writeObjects([png])
+        testChange = board.changeCount
+        key("v", 9)
+        RunLoop.current.run(until: .now.addingTimeInterval(0.7))
+        guard let image = shelf.files.first, NSImage(contentsOf: image) != nil else { print("Unhandled image missing from shelf"); return false }
+        shelf.clear()
+        guard !FileManager.default.fileExists(atPath: image.path) else { print("Image cleanup failed"); return false }
+        controller.toggleChatOverview()
+        key("v", 9)
+        guard controller.overviewPage == nil, panel.keyboardPage === other, shelf.files.count == 1,
+              matches(other, "pastedTypes.length === 2") else { print("Overview paste failed"); return false }
+        shelf.clear()
+        _ = matches(other, "document.querySelector('#rich').remove();document.querySelector('#draft').hidden=false;true")
+        controller.selectProvider(first)
+        print("WebKit edit keys passed")
+        return true
+    }
+
     static func runPanelSelfTest() -> Bool {
         _ = NSApplication.shared
+        EditMenu.install()
         let suite = "dev.quickchat.omni.panel-tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         let downloadDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -360,7 +476,8 @@ extension FloatChatController {
         controller.configureScripts(config.userContentController)
         let original = ShelfWebView(frame: .zero, configuration: config)
         original.shelf = controller.shelf
-        let alternate = WKWebView(frame: .zero, configuration: config)
+        let alternate = ShelfWebView(frame: .zero, configuration: config)
+        alternate.shelf = controller.shelf
         defaults.set(true, forKey: "glassEnabled")
         controller.applySurfaceAppearance()
         guard let legacyAlpha = stack.layer?.backgroundColor?.alpha,
@@ -441,6 +558,32 @@ extension FloatChatController {
             panel.sendEvent(event)
             guard controller.webView === target else { return false }
         }
+        print("Checking answer selection after returning from Chat Overview")
+        let selectAnswer = """
+            (() => {
+              document.querySelector('#draft').blur();
+              const answer = document.createElement('p');
+              answer.id = 'answer';
+              answer.textContent = 'Answer 测试';
+              document.body.append(answer);
+              getSelection().selectAllChildren(answer);
+              return getSelection().toString();
+            })()
+            """
+        guard evaluate(selectAnswer, in: original) == "Answer 测试" else { return false }
+        controller.toggleChatOverview()
+        controller.toggleChatOverview()
+        let afterOverview = evaluate("getSelection().toString()", in: original) == "Answer 测试"
+        controller.selectProvider(1)
+        controller.selectProvider(first)
+        let retained = afterOverview && evaluate("getSelection().toString()", in: original) == "Answer 测试"
+        guard retained else { print("Reply selection lost during overview or tab switching"); return false }
+        if ProcessInfo.processInfo.environment["FLOATCHAT_TEST_EDIT_KEYS"] == "1" {
+            guard checkEditKeys(panel, original, alternate, controller, first) else { return false }
+        }
+        guard retained else { return false }
+        _ = evaluate("document.querySelector('#answer').remove();document.querySelector('#draft').focus();'ready'", in: original)
+
         print("Checking translucency after a client-side conversation layout change")
         if original.responds(to: NSSelectorFromString("_setDrawsBackground:")) {
             controller.setPanelTranslucency(32)
@@ -1236,6 +1379,51 @@ extension FloatChatController {
         guard name.frame.width >= 290, address.frame.width == name.frame.width,
               name.frame.minY > address.frame.maxY else { return false }
 
+        print("Checking first launch, shortcut setup and replaying Quick Start")
+        controller.shortcutControls = {
+            [.init(id: "miniChat", title: AppText.t("Enable Global Shortcut"), checked: false,
+                   enabled: true, detail: nil, toggle: {}),
+             .init(id: "disableShowMini", title: "Disable Show Mini Shortcut", checked: false,
+                   enabled: true, detail: nil, toggle: {})]
+        }
+        controller.offerQuickStart()
+        RunLoop.current.run(until: .now.addingTimeInterval(0.4))
+        guard let guide = panel.attachedSheet, guide.isVisible, guide.frame.width >= 350,
+              guide.frame.width <= 400, guide.frame.height > 260 else { print("Quick Start layout failed"); return false }
+        if let path = ProcessInfo.processInfo.environment["FLOATCHAT_GUIDE_SNAPSHOT"] {
+            let capture = Process()
+            capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            capture.arguments = ["-x", "-o", "-l", String(guide.windowNumber), path]
+            do { try capture.run(); capture.waitUntilExit() } catch { return false }
+            guard capture.terminationStatus == 0 else { return false }
+        }
+        panel.endSheet(guide, returnCode: .continue)
+        RunLoop.current.run(until: .now.addingTimeInterval(0.45))
+        controller.offerQuickStart()
+        guard panel.attachedSheet == nil, let settingsView = controller.settingsHost?.rootView,
+              settingsView.fields.generalSelected else { print("Shortcut setup failed"); return false }
+        settingsView.replayQuickStart()
+        RunLoop.current.run(until: .now.addingTimeInterval(0.4))
+        guard let parent = controller.settingsWindow, let replay = parent.attachedSheet,
+              replay.isVisible, replay !== guide else { print("Replay failed"); return false }
+        guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: replay.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) else { return false }
+        NSApp.sendEvent(escape)
+        RunLoop.current.run(until: .now.addingTimeInterval(0.4))
+        guard parent.attachedSheet == nil, settingsView.fields.generalSelected else { print("Quick Start Escape failed"); return false }
+        panel.makeKeyAndOrderFront(nil)
+        controller.presentQuickStart(on: panel)
+        RunLoop.current.run(until: .now.addingTimeInterval(0.4))
+        guard let welcome = panel.attachedSheet,
+              let overviewKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: welcome.windowNumber, context: nil,
+                characters: "F", charactersIgnoringModifiers: "F", isARepeat: false, keyCode: 3) else { return false }
+        NSApp.sendEvent(overviewKey)
+        RunLoop.current.run(until: .now.addingTimeInterval(0.5))
+        guard panel.attachedSheet == nil, controller.overviewPage != nil else { print("Welcome overview shortcut failed", panel.attachedSheet != nil, controller.overviewPage != nil, welcome.isKeyWindow); return false }
+        controller.toggleChatOverview()
+        settingsView.fields.generalSelected = false
         print("Checking independent Settings and chat windows")
         defaults.set(true, forKey: "hideOnClickAway")
         controller.showSettings()

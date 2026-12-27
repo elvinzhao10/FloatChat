@@ -59,7 +59,10 @@ final class FloatChatFeature: Feature {
 
     // MARK: Menu
 
-    func show() { chat.show() }
+    func show(atLaunch: Bool = false) {
+        chat.show()
+        if atLaunch { chat.offerQuickStart() }
+    }
     func finishRecording() {
         chat.websiteAudioRelay.stop()
         chat.meetingRecorder.stop(showErrors: false, attachToChat: false)
@@ -86,6 +89,7 @@ final class FloatChatFeature: Feature {
             Shortcut.saveMaximize(new)
         }, onClose: { [weak self] in
             guard let self else { return }
+            defer { self.refreshSettings() }
             guard self.isEnabled else {
                 // Turned off while recording: keep the choice; the next enable() registers it.
                 self.shortcut.save()

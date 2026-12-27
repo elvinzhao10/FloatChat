@@ -26,7 +26,20 @@ enum AppText {
         return text
     }
     private static let chinese: [String: String] = [
+        "Welcome to FloatChat": "欢迎使用 FloatChat",
+        "Choose a chat": "选择聊天",
+        "Press ⇧⌘F to see all chats. Choose a site and sign in with your usual account.": "按 ⇧⌘F 打开聊天总览，选择网站并登录已有账户。",
+        "Keep a conversation": "固定对话",
+        "Click the pin to save a chat. Right-click its tab to rename it.": "点击图钉保存当前对话，方便下次继续。右键点击固定标签可重命名。",
+        "Keep files handy": "暂存文件",
+        "Drop files on the top half of the window, then drag them into a chat or Finder.": "将文件或文件夹拖到窗口上半部，再从暂存栏拖到聊天或访达中。",
+        "Show or hide FloatChat": "显示或隐藏 FloatChat",
+        "Press the shortcut from any app. You can also choose Open Chat in the menu bar.": "在任意应用中按快捷键，也可以在菜单栏中选择「打开聊天」。",
+        "Use Open Chat in the menu bar, or enable the shortcut in General.": "在菜单栏中选择「打开聊天」。如需使用快捷键，请在「通用」中打开「启用全局快捷键」。",
+        "Shortcut Settings…": "快捷键设置…", "Show Quick Start…": "查看快速入门…",
+        "Drag to move · Double-click to expand": "拖动以移动 · 连按两次以展开",
         "Dynamic Window Size": "动态调整窗口大小",
+        "Pasted Image": "粘贴的图片", "Paste to Shelf": "粘贴到暂存栏",
         "Drop to keep on shelf": "松开以暂存文件",
         "items": "个项目", "Copy All Items": "复制全部项目", "Click to see items or drag all": "点击查看项目，拖动全部项目",
         "Copy File": "复制文件", "Show Tab Strip": "显示标签栏", "Copy Page Link": "复制页面链接", "Add Files or Folders": "添加文件或文件夹",
